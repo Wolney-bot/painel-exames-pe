@@ -253,7 +253,9 @@ async function init() {
   var app = document.getElementById('app');
   app.addEventListener('input', function(ev) { if (ev.target && ev.target.id === 'fi-busca') aplicarVeiculoBusca(); schedSnap(); });
   app.addEventListener('change', function(ev) { if (ev.target && ev.target.id === 'fi-busca') aplicarVeiculoBusca(); schedSnap(); });
+  var pCfg = sbGetRaw('meta-config');                 // cidades acrescentadas no painel (ex.: Carpina)
   var r = await sbGetRaw(DB_KEY);
+  await carregarCidadesExtras(pCfg);
   if (r.ok) { try { checklists = r.value ? JSON.parse(r.value) : []; } catch(_) { checklists = []; } }
   var de = readDraftK(DRAFT_EDIT_KEY), dn = readDraftK(DRAFT_KEY);
   if (de && de.aberto && de.editId && achar(de.editId) && ehMeu(de.editId)) { startEdit(de.editId); }
@@ -261,6 +263,15 @@ async function init() {
   else { renderList(); }
   if (!r.ok) toast('⚠️ Sem conexão com o banco. A lista pode estar incompleta.');
   carregarFrota();
+}
+/* cidades extras: as do painel (meta-config.cidadesExtras) ou, se nunca editadas, o padrão (Carpina) */
+async function carregarCidadesExtras(p) {
+  var nomes = ['Carpina'];
+  try {
+    var rc = await p;
+    if (rc && rc.ok && rc.value) { var mc = JSON.parse(rc.value); if (Array.isArray(mc.cidadesExtras)) nomes = mc.cidadesExtras.map(function(x){ return x && x.nome; }); }
+  } catch(_) {}
+  nomes.forEach(function(n){ if (n && typeof n === 'string' && CIDADES.indexOf(n) < 0) CIDADES.push(n); });
 }
 async function reloadList() {
   toast('🔄 Atualizando…');
