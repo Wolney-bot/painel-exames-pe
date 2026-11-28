@@ -371,7 +371,7 @@
     <div class="hdr">
       <div>
         <h1 class="dsp">Central de Operações — Exames PE</h1>
-        <div class="sub">18 cidades · 4 polos · categorias A–E</div>
+        <div class="sub">cidades · polos · categorias A–E</div>
       </div>
       <div id="profileBox"></div>
     </div>
@@ -395,6 +395,44 @@ var POLOS = [
 var CIDADE_POLO = {};
 POLOS.forEach(function(p){ p.cidades.forEach(function(c){ CIDADE_POLO[c]=p; }); });
 var TODAS_CIDADES = POLOS.reduce(function(a,p){return a.concat(p.cidades);},[]);
+
+/* Cidades / pontos de atendimento adicionados pelo próprio painel (guardados em meta-config.cidadesExtras).
+   Enquanto a lista nunca foi editada, vale o padrão abaixo (Carpina — itinerante, Polo 2). */
+var CIDADES_EXTRAS_PADRAO = [{nome:'Carpina', poloId:'p2', tipo:'Itinerante'}];
+var EXTRAS_APLICADAS = [];
+function cidadesExtrasLista(){
+  var l = state && state.metaConfig && state.metaConfig.cidadesExtras;
+  return Array.isArray(l) ? l.filter(function(x){ return x && x.nome && x.poloId; }) : CIDADES_EXTRAS_PADRAO;
+}
+function aplicarCidadesExtras(){
+  EXTRAS_APLICADAS.forEach(function(nome){
+    POLOS.forEach(function(p){ var i = p.cidades.indexOf(nome); if(i>-1) p.cidades.splice(i,1); });
+    delete CIDADE_POLO[nome];
+    if(typeof CK_CIDADES !== 'undefined' && CK_CIDADES){ var k = CK_CIDADES.indexOf(nome); if(k>-1) CK_CIDADES.splice(k,1); }
+  });
+  EXTRAS_APLICADAS = [];
+  cidadesExtrasLista().forEach(function(x){
+    if(CIDADE_POLO[x.nome]) return;                                       /* já existe */
+    var polo = POLOS.filter(function(p){ return p.id===x.poloId; })[0];
+    if(!polo) return;
+    polo.cidades.push(x.nome); CIDADE_POLO[x.nome] = polo; EXTRAS_APLICADAS.push(x.nome);
+    if(typeof CK_CIDADES !== 'undefined' && CK_CIDADES && CK_CIDADES.indexOf(x.nome)<0) CK_CIDADES.push(x.nome);
+  });
+  TODAS_CIDADES.length = 0;
+  POLOS.forEach(function(p){ p.cidades.forEach(function(c){ TODAS_CIDADES.push(c); }); });
+  /* linha de planejamento para cada cidade nova (só em memória; grava junto com a próxima alteração) */
+  var criouLinha = false;
+  if(state && Array.isArray(state.planejamento)){
+    TODAS_CIDADES.forEach(function(c){
+      if(state.planejamento.some(function(r){ return r.cidade===c; })) return;
+      var pl = CIDADE_POLO[c];
+      state.planejamento.push({cidade:c, poloId:pl.id, poloNome:pl.nome+' — '+pl.regiao, responsavel:'', papel:'', metaMensal:0, diasPrevistos:'', qtdRealizada:0, status:'Planejado', observacoes:'', atualizadoPor:'', atualizadoEm:''});
+      criouLinha = true;
+    });
+  }
+  try{ var sub = document.querySelector('.hdr .sub'); if(sub) sub.textContent = TODAS_CIDADES.length+' cidades · '+POLOS.length+' polos · categorias A–E'; }catch(e){}
+  return criouLinha;
+}
 
 var CAT_KEYS = ['A','B','C','D','E','X'];
 var DEFAULT_CAT_LABELS = {A:'Categoria A',B:'Categoria B',C:'Categoria C',D:'Categoria D',E:'Categoria E',X:'Categoria X (Ciclomotor)'};
@@ -808,6 +846,7 @@ async function init(){
     });
     await storageSet('planejamento-lista', JSON.stringify(state.planejamento), true);
   }
+  aplicarCidadesExtras();
 
   // restaura sessão
   try{
@@ -842,7 +881,7 @@ function renderAuthCard(modo){
     '<div class="auth-head">'+
       '<div class="badge-top dsp" style="margin:0 auto 8px;background:rgba(255,255,255,.15);">PE</div>'+
       '<h2>Central de Operações</h2>'+
-      '<p>Exames Pernambuco — 18 cidades · 4 polos</p>'+
+      '<p>Exames Pernambuco — '+TODAS_CIDADES.length+' cidades · '+POLOS.length+' polos</p>'+
     '</div>'+
     '<div class="auth-body">'+
       '<div class="auth-tabs">'+
@@ -1060,6 +1099,7 @@ window.__sincronizar = async function(silent){
   if(ci2) state.checkins = JSON.parse(ci2);
   var mc2 = await storageGet('meta-config', true);
   if(mc2) state.metaConfig = JSON.parse(mc2);
+  aplicarCidadesExtras();
   var dm2 = await storageGet('demandas-lista', true);
   if(dm2) state.demandas = JSON.parse(dm2);
   if(us){ state.usuarios = JSON.parse(us);
@@ -3174,7 +3214,6 @@ var OV_SECOES = [
   {id:'frota',   ic:'🚐', lb:'Frota'},
   {id:'chamados',ic:'🛠️', lb:'Chamados'},
   {sep:true},
-  {id:'plan',    ic:'🗺️', lb:'Planejamento'},
   {id:'meta',    ic:'🎯', lb:'Meta PE'},
   {id:'alim',    ic:'🍽️', lb:'Alimentação'},
   {sep:true},
@@ -3278,7 +3317,6 @@ function renderOverview(){
     return {label:t, n:n};
   }).filter(function(x){return x.n>0;});
   var maxTipo = Math.max(1, porTipo.reduce(function(m,x){return Math.max(m,x.n);},0));
-  var cidadesComPlanoOk = state.planejamento.filter(function(p){return p.status==='Concluído' || p.status==='Em execução';}).length;
 
   var html = '<!--OV:resumo-->' + renderAlertBanner() + '<!--OV:alertas-->';
 
@@ -3510,11 +3548,7 @@ function renderOverview(){
   /* exames do dia (só cidades com hoje marcado explicitamente) + meta mensal */
   var examesDoDia = examesDiaEstrito(hoje);
   var mesAtual = state.mesSelecionado;
-  var totalMeta = state.planejamento.reduce(function(s,r){return s+(r.metaMensal||0);},0);
-  var totalRealizadoMes = state.planejamento.reduce(function(s,r){return s+realizadoMesAtual(r.cidade);},0);
-  var pctMeta = totalMeta>0 ? Math.round(totalRealizadoMes/totalMeta*100) : 0;
-  var barCorMeta = pctMeta>=100?'var(--green)':pctMeta>=60?'var(--amber)':'var(--red)';
-  html += '<div class="grid two-col" style="margin-bottom:14px;">';
+  html += '<div style="margin-bottom:14px;">';
   html += '<div class="card"><div class="section-title">📋 Exames de hoje — '+dataParaDisplay(hoje)+'</div>';
   if(!examesDoDia.length){
     html += '<div style="font-size:12.5px;color:var(--ink-soft);">Nenhum exame agendado para hoje.</div>';
@@ -3527,15 +3561,6 @@ function renderOverview(){
     });
   }
   html += '<button class="btn btn-ghost" style="margin-top:8px;" onclick="window.__setTab(\'agenda\')">Ver agenda →</button></div>';
-  html += '<div class="card"><div class="section-title">🎯 Meta mensal — '+nomeMes(mesAtual)+'</div>'+
-    '<div style="font-family:\'Space Grotesk\',sans-serif;font-size:32px;font-weight:700;color:'+barCorMeta+';line-height:1;">'+pctMeta+'%</div>'+
-    '<div style="font-size:12.5px;color:var(--ink-soft);margin:4px 0 10px;">'+totalRealizadoMes+' realizados de '+totalMeta+' previstos</div>'+
-    '<div style="height:10px;background:var(--gray-soft);border-radius:6px;overflow:hidden;margin-bottom:10px;"><div style="width:'+Math.min(100,pctMeta)+'%;height:100%;background:'+barCorMeta+';border-radius:6px;"></div></div>'+
-    '<div class="bars">'+state.planejamento.filter(function(r){return r.metaMensal>0;}).slice(0,5).map(function(r){
-      var re2=realizadoMesAtual(r.cidade); var p2=r.metaMensal>0?Math.min(100,Math.round(re2/r.metaMensal*100)):0;
-      return '<div class="bar-row"><span>'+esc(r.cidade)+'</span><div class="bar-track"><div class="bar-fill" style="width:'+p2+'%;background:'+(p2>=100?'var(--green)':p2>=60?'var(--amber)':'var(--red)')+'"></div></div><span class="mono">'+p2+'%</span></div>';
-    }).join('')+'</div>'+
-    '<button class="btn btn-ghost" style="margin-top:8px;" onclick="window.__setTab(\'planejamento\')">Ver planejamento →</button></div>';
   html += '</div>';
 
   /* gráficos */
@@ -3580,16 +3605,6 @@ function renderOverview(){
     })()+
     '<button class="btn btn-ghost" style="margin-top:8px;" onclick="window.__setTab(\'veiculos\')">Ver frota completa →</button></div>';
 
-  html += '<!--OV:plan-->';
-  /* planejamento */
-  var ciComPlanoOk = state.planejamento.filter(function(p){return p.status==='Concluído'||p.status==='Em execução';}).length;
-  var ciAtrasadas  = state.planejamento.filter(function(p){return p.status==='Atrasado';}).length;
-  html += '<div class="card"><div class="section-title">🗺️ Planejamento operacional</div>'+
-    '<div class="bars">'+
-      '<div class="bar-row"><span>Cidades em dia</span><div class="bar-track"><div class="bar-fill" style="width:'+(cidadesComPlanoOk/18*100)+'%;background:var(--green);"></div></div><span class="mono">'+cidadesComPlanoOk+'/18</span></div>'+
-      '<div class="bar-row"><span>Atrasadas</span><div class="bar-track"><div class="bar-fill" style="width:'+(ciAtrasadas/18*100)+'%;background:var(--red);"></div></div><span class="mono">'+ciAtrasadas+'/18</span></div>'+
-    '</div>'+
-    '<button class="btn btn-ghost" style="margin-top:10px;" onclick="window.__setTab(\'planejamento\')">Ver planejamento →</button></div>';
   html += '<!--OV:chamados-->';
 
   /* atividade recente */
@@ -3757,8 +3772,7 @@ function renderOverview(){
       alertas:  {n:nAlertas, cls:nAlertas?'red':'green'},
       indisp:   {n:nIndisp,  cls:nIndisp?'red':'green'},
       checkin:  {n:nCiPend,  cls:nCiPend?'amber':'green'},
-      chamados: {n:aberto+andamento, cls:(aberto+andamento)?'amber':'green'},
-      plan:     {n:ciAtrasadas, cls:ciAtrasadas?'red':'green'}
+      chamados: {n:aberto+andamento, cls:(aberto+andamento)?'amber':'green'}
     };
     html = ovMontaLayout(html, badges);
   }catch(e){ console.error('renderOverview layout error:',e); }
@@ -3777,8 +3791,78 @@ function renderOverview(){
 /* ===================================================================
    MAPA & POLOS
 =================================================================== */
+
+/* ===================================================================
+   CIDADES / PONTOS DE ATENDIMENTO — cadastro pelo próprio painel
+=================================================================== */
+var TIPOS_PONTO = ['Itinerante','Fixa','Temporária'];
+function renderCidadesCardHtml(){
+  var admin = !!(state.sessao && state.sessao.isAdmin);
+  var extras = cidadesExtrasLista();
+  var h = '<div class="card" style="margin-bottom:16px;" id="cidades-card">'+
+    '<div class="section-title">📍 Cidades e pontos de atendimento</div>'+
+    '<div style="font-size:12px;color:var(--ink-soft);margin-bottom:10px;">As '+(TODAS_CIDADES.length-EXTRAS_APLICADAS.length)+' cidades originais ficam sempre na lista. Aqui você acrescenta cidades novas (como um itinerante) e elas passam a aparecer em Veículos, Agenda, Gestão, Relatório, Meta PE, Planejamento e no checklist dos colaboradores.</div>';
+  if(extras.length){
+    h += '<div class="ind-wrap"><table class="ind-table"><thead><tr><th>Cidade / ponto</th><th>Polo</th><th>Tipo</th><th>Veículos</th><th>Equipe</th><th></th></tr></thead><tbody>'+
+      extras.map(function(x){
+        var polo = POLOS.filter(function(p){return p.id===x.poloId;})[0];
+        var nV = (state.veiculos||[]).filter(function(v){return v.ativo!==false && v.cidade===x.nome;}).length;
+        var nC = (state.colaboradores||[]).filter(function(c){return (c.status||'Ativo')==='Ativo' && c.cidade===x.nome;}).length;
+        return '<tr><td><b>'+esc(x.nome)+'</b></td><td>'+esc(polo?polo.nome+' — '+polo.regiao:'—')+'</td><td><span class="pill amber">'+esc(x.tipo||'Fixa')+'</span></td><td>'+nV+'</td><td>'+nC+'</td>'+
+          '<td>'+(admin?'<button class="btn btn-ghost" onclick="window.__rmCidade(\''+esc(x.nome)+'\')">Remover</button>':'')+'</td></tr>';
+      }).join('')+'</tbody></table></div>';
+  } else {
+    h += '<div style="font-size:12.5px;color:var(--ink-soft);margin-bottom:8px;">Nenhuma cidade extra cadastrada.</div>';
+  }
+  if(admin){
+    h += '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;margin-top:12px;border-top:1px solid var(--line);padding-top:12px;">'+
+      '<label style="font-size:12px;font-weight:600;">Nome da cidade / ponto<input id="nc-nome" type="text" maxlength="40" placeholder="ex.: Carpina" style="display:block;border:1px solid var(--line);border-radius:7px;padding:6px 9px;font-size:12.5px;margin-top:2px;min-width:200px;"></label>'+
+      '<label style="font-size:12px;font-weight:600;">Polo<select id="nc-polo" style="display:block;border:1px solid var(--line);border-radius:7px;padding:6px 9px;font-size:12.5px;margin-top:2px;">'+
+        POLOS.map(function(p){return '<option value="'+p.id+'"'+(p.id==='p2'?' selected':'')+'>'+esc(p.nome)+' — '+esc(p.regiao)+'</option>';}).join('')+'</select></label>'+
+      '<label style="font-size:12px;font-weight:600;">Tipo<select id="nc-tipo" style="display:block;border:1px solid var(--line);border-radius:7px;padding:6px 9px;font-size:12.5px;margin-top:2px;">'+
+        TIPOS_PONTO.map(function(t){return '<option>'+t+'</option>';}).join('')+'</select></label>'+
+      '<button class="btn btn-primary" id="nc-add" onclick="window.__addCidade()">+ Adicionar cidade</button></div>';
+  } else {
+    h += '<div style="font-size:11.5px;color:var(--ink-soft);margin-top:8px;">Somente o administrador pode adicionar ou remover cidades.</div>';
+  }
+  return h + '</div>';
+}
+window.__addCidade = async function(){
+  if(!(state.sessao && state.sessao.isAdmin)){ showToast('Somente o administrador pode adicionar cidades.'); return; }
+  var nome = ((document.getElementById('nc-nome')||{}).value||'').replace(/\s+/g,' ').trim();
+  var poloId = (document.getElementById('nc-polo')||{}).value||'';
+  var tipo = (document.getElementById('nc-tipo')||{}).value||'Fixa';
+  if(!nome){ showToast('Informe o nome da cidade.'); return; }
+  if(nome.length>40){ showToast('Nome muito longo (máx. 40 letras).'); return; }
+  if(!POLOS.some(function(p){return p.id===poloId;})){ showToast('Escolha o polo.'); return; }
+  var k = nomeSemAcento(nome).toLowerCase();
+  if(TODAS_CIDADES.some(function(c){ return nomeSemAcento(c).toLowerCase()===k; })){ showToast('Essa cidade já está na lista.'); return; }
+  if(!state.metaConfig) state.metaConfig = {};
+  var lista = cidadesExtrasLista().slice();
+  lista.push({nome:nome, poloId:poloId, tipo:tipo, criadoEm:nowStr(), criadoPor:state.perfil.nome+' ('+state.perfil.papel+')'});
+  state.metaConfig.cidadesExtras = lista;
+  var ok = await storageSet('meta-config', JSON.stringify(state.metaConfig), true);
+  var novaLinha = aplicarCidadesExtras();
+  if(novaLinha) await storageSet('planejamento-lista', JSON.stringify(state.planejamento), true);
+  showToast(ok===false ? '⚠️ Cidade adicionada só neste aparelho — sem conexão com o banco.' : '✅ '+esc(nome)+' adicionada ao '+esc(CIDADE_POLO[nome].nome)+'.');
+  renderMapa();
+};
+window.__rmCidade = async function(nome){
+  if(!(state.sessao && state.sessao.isAdmin)){ showToast('Somente o administrador pode remover cidades.'); return; }
+  var nV = (state.veiculos||[]).filter(function(v){return v.ativo!==false && v.cidade===nome;}).length;
+  var nC = (state.colaboradores||[]).filter(function(c){return (c.status||'Ativo')==='Ativo' && c.cidade===nome;}).length;
+  if(nV || nC){ showToast('Antes de remover '+nome+': mude de cidade os '+nV+' veículo(s) e '+nC+' colaborador(es) que estão nela.'); return; }
+  if(!confirm('Remover "'+nome+'" da lista de cidades? Os lançamentos antigos continuam guardados.')) return;
+  if(!state.metaConfig) state.metaConfig = {};
+  state.metaConfig.cidadesExtras = cidadesExtrasLista().filter(function(x){return x.nome!==nome;});
+  var ok = await storageSet('meta-config', JSON.stringify(state.metaConfig), true);
+  aplicarCidadesExtras();
+  showToast(ok===false ? '⚠️ Removida só neste aparelho — sem conexão com o banco.' : '🗑 '+esc(nome)+' removida da lista.');
+  renderMapa();
+};
+
 function renderMapa(){
-  var html = '<div class="card" style="margin-bottom:16px;">'+
+  var html = renderCidadesCardHtml() + '<div class="card" style="margin-bottom:16px;">'+
     '<div class="section-title">🏷️ Nomes das categorias de exame</div>'+
     '<div class="cat-edit-row">'+ CAT_KEYS.map(function(k){
       return '<input id="catinput-'+k+'" value="'+esc(catLabel(k))+'" onchange="window.__saveCatLabel(\''+k+'\', this.value)">';
@@ -4145,9 +4229,10 @@ function dataParaDisplay(dataISO){
 
 
 /* ===================================================================
-   LANÇAMENTO SEMANAL — planilha da semana (substitui o lançamento diário)
-   Cada célula (categoria × dia) grava o mesmo registro diário de sempre em
-   state.diarios; por isso Relatório, Meta PE, Gestão e CSV continuam iguais.
+   LANÇAMENTO SEMANAL — só a semana e as categorias (exames realizados)
+   Cada célula (cidade × categoria) é o total realizado na semana e é gravado
+   como um registro de state.diarios; por isso Relatório, Meta PE e Gestão
+   continuam funcionando. Abaixo da planilha: real da semana x planejado do mês.
 =================================================================== */
 var SW_DIAS = ['Seg','Ter','Qua','Qui','Sex','Sáb','Dom'];
 function isoAddDias(iso, n){
@@ -4161,122 +4246,205 @@ function segundaDaSemana(iso){
 }
 function swDDMM(iso){ var p=String(iso).split('-'); return p[2]+'/'+p[1]; }
 function swEstado(){
-  if(!state.semLanc) state.semLanc = {inicio:segundaDaSemana(hojeLocal()), cidade:'', patio:''};
+  if(!state.semLanc) state.semLanc = {inicio:segundaDaSemana(hojeLocal()), parte:0};
   if(!state.semLanc.inicio) state.semLanc.inicio = segundaDaSemana(hojeLocal());
+  if(!state.semLanc.parte) state.semLanc.parte = 0;
   return state.semLanc;
 }
-function swDatas(inicio){ var a=[]; for(var i=0;i<7;i++) a.push(isoAddDias(inicio,i)); return a; }
-function swRegs(cidade, patio, dataISO, cat){
-  return (state.diarios||[]).filter(function(d){
-    return d.cidade===cidade && (d.patio||'')===(patio||'') && d.dataISO===dataISO && d.categoria===cat;
-  });
-}
-/* categorias com exame na Agenda para a cidade em cada dia da semana */
-function swAgendaDia(cidade, datas){
-  return datas.map(function(dt){
-    var r = examesDiaEstrito(dt).filter(function(x){ return x.cidade===cidade; })[0];
-    return r ? r.cats : [];
-  });
-}
-function swResumoCidade(cidade, datas){
-  var a=0, r=0, linhas=0;
-  (state.diarios||[]).forEach(function(d){
-    if(d.cidade===cidade && datas.indexOf(d.dataISO)>-1){ a+=(d.agendados||0); r+=(d.realizados||0); linhas++; }
-  });
-  return {a:a, r:r, n:linhas};
-}
-function renderSemanalHtml(){
-  var st = swEstado();
-  var datas = swDatas(st.inicio);
-  var hoje = hojeLocal();
-  var patiosCidade = (state.metaConfig && state.metaConfig.patiosCidade) || {};
-  var patios = st.cidade ? (patiosCidade[st.cidade]||[]) : [];
-  if(st.patio && patios.indexOf(st.patio)<0) st.patio = '';
-  var ehAtual = (st.inicio === segundaDaSemana(hoje));
-  var h = '<div class="card" id="sw-card" style="margin-bottom:16px;">'+
-    '<div class="section-title" style="font-size:14px;">🗓️ Lançamento semanal — planilha da semana</div>'+
-    '<div style="font-size:12px;color:var(--ink-soft);margin:-6px 0 10px;">Lance a semana inteira de uma vez: agendados de cada categoria em cada dia (e os realizados, quando fechar o dia). Os valores continuam alimentando Relatório, Meta PE e Gestão.</div>'+
-    '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px;">'+
-      '<button class="btn btn-ghost" onclick="window.__swSemana(-1)" title="Semana anterior">◀</button>'+
-      '<div style="font-weight:700;font-size:13.5px;min-width:190px;text-align:center;">Seg '+swDDMM(datas[0])+' → Dom '+swDDMM(datas[6])+'/'+datas[6].slice(0,4)+(ehAtual?' <span class="pill teal">semana atual</span>':'')+'</div>'+
-      '<button class="btn btn-ghost" onclick="window.__swSemana(1)" title="Próxima semana">▶</button>'+
-      (ehAtual?'':'<button class="btn btn-ghost" onclick="window.__swSemana(0)">Hoje</button>')+
-      '<select class="small-select" id="sw-cidade" onchange="window.__swCidade(this.value)"><option value="">Selecione a cidade…</option>'+
-        POLOS.map(function(po){ return '<optgroup label="'+esc(po.nome)+'">'+po.cidades.map(function(c){return '<option value="'+esc(c)+'"'+(c===st.cidade?' selected':'')+'>'+esc(c)+'</option>';}).join('')+'</optgroup>'; }).join('')+
-      '</select>'+
-      (patios.length ? '<select class="small-select" id="sw-patio" onchange="window.__swPatio(this.value)"><option value="">(Principal)</option>'+patios.map(function(pt){return '<option value="'+esc(pt)+'"'+(pt===st.patio?' selected':'')+'>'+esc(pt)+'</option>';}).join('')+'</select>' : '')+
-    '</div>';
-
-  if(!st.cidade){
-    h += '<div class="empty" style="padding:14px;">Escolha a cidade para abrir a planilha da semana. Abaixo você vê o resumo de todas as cidades.</div>';
-  } else {
-    var agenda = swAgendaDia(st.cidade, datas);
-    h += '<div class="ind-wrap"><table class="ind-table" id="sw-table"><thead><tr><th style="min-width:130px;">Categoria</th><th></th>'+
-      datas.map(function(dt,i){
-        var fds = i>=5;
-        return '<th style="text-align:center;'+(fds?'background:#fff7e6;':'')+(dt===hoje?'box-shadow:inset 0 -3px 0 var(--teal);':'')+'">'+SW_DIAS[i]+'<div style="font-weight:400;font-size:10.5px;">'+swDDMM(dt)+'</div></th>';
-      }).join('')+'<th style="text-align:center;">Total</th></tr></thead><tbody>';
-    CAT_KEYS.forEach(function(cat){
-      ['a','r'].forEach(function(tp){
-        h += '<tr><td>'+(tp==='a' ? '<b>'+esc(catLabel(cat))+'</b>' : '')+'</td><td style="font-size:11px;color:var(--ink-soft);white-space:nowrap;">'+(tp==='a'?'Agendados':'Realizados')+'</td>';
-        datas.forEach(function(dt,i){
-          var regs = swRegs(st.cidade, st.patio, dt, cat);
-          var val = regs.reduce(function(sm,x){ return sm + ((tp==='a'?x.agendados:x.realizados)||0); },0);
-          var naAgenda = agenda[i].indexOf(cat)>-1;
-          h += '<td style="text-align:center;padding:4px;'+(naAgenda?'background:var(--teal-soft);':(i>=5?'background:#fffaf0;':''))+'">'+
-            '<input type="number" min="0" class="sw-in" id="sw-'+tp+'-'+cat+'-'+i+'" data-tp="'+tp+'" data-cat="'+cat+'" data-i="'+i+'" data-orig="'+val+'" data-n="'+regs.length+'" value="'+(val||'')+'" placeholder="0" '+
-            'oninput="window.__swEdit()" style="width:54px;text-align:center;padding:4px;border:1px solid var(--line);border-radius:7px;font-size:12.5px;'+(tp==='r'?'color:var(--green);':'')+'"></td>';
-        });
-        h += '<td style="text-align:center;font-weight:700;" id="sw-tot-'+tp+'-'+cat+'">0</td></tr>';
-      });
-    });
-    h += '<tr style="background:#f6f8fa;"><td><b>Total do dia</b></td><td style="font-size:11px;color:var(--ink-soft);">Agend. / Real.</td>'+
-      datas.map(function(dt,i){ return '<td style="text-align:center;font-size:12px;font-weight:700;" id="sw-dia-'+i+'">0 / 0</td>'; }).join('')+
-      '<td style="text-align:center;font-weight:700;" id="sw-tot-geral">0 / 0</td></tr>';
-    h += '</tbody></table></div>'+
-      '<div style="font-size:11px;color:var(--ink-soft);margin:6px 0 10px;"><span style="display:inline-block;width:11px;height:11px;background:var(--teal-soft);border:1px solid var(--teal);border-radius:3px;vertical-align:middle;"></span> dia de exame previsto na Agenda para esta cidade · sábado/domingo em destaque</div>'+
-      '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">'+
-        '<button class="btn btn-primary" id="sw-salvar" onclick="window.__swSalvar()">💾 Salvar semana</button>'+
-        '<button class="btn btn-ghost" onclick="window.__swCopiarAnterior()">📋 Copiar agendados da semana anterior</button>'+
-        '<button class="btn btn-ghost" onclick="window.__swLimpar()">Limpar campos</button>'+
-        '<span id="sw-aviso" style="font-size:12px;color:var(--amber-dk);font-weight:600;"></span>'+
-      '</div>';
+/* uma semana que atravessa dois meses vira dois trechos (um por mês), para o mês fechar certo */
+function swSegmentos(inicio){
+  var segs = [], ult = null, i, d, m;
+  for(i=0;i<7;i++){
+    d = isoAddDias(inicio,i); m = dataParaMes(d);
+    if(!ult || ult.mes!==m){ ult = {ini:d, fim:d, mes:m}; segs.push(ult); } else ult.fim = d;
   }
-
-  /* resumo de todas as cidades */
-  h += '<div style="margin-top:16px;border-top:1px solid var(--line);padding-top:12px;">'+
-    '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px;"><b style="font-size:13px;">📊 Resumo da semana — todas as cidades</b><span style="flex:1"></span>'+
-    '<button class="btn btn-ghost" onclick="window.__swExport()">⬇️ Exportar planilha da semana (CSV/Excel)</button></div>'+
-    '<div class="ind-wrap"><table class="ind-table"><thead><tr><th>Cidade</th><th style="text-align:center;">Agendados</th><th style="text-align:center;">Realizados</th><th>Situação</th><th></th></tr></thead><tbody>';
+  return segs;
+}
+function swSegAtual(){
+  var st = swEstado(), segs = swSegmentos(st.inicio);
+  if(st.parte<0 || st.parte>=segs.length) st.parte = 0;
+  return segs[st.parte];
+}
+function swLinhas(){
+  var pc = (state.metaConfig && state.metaConfig.patiosCidade) || {}, out = [];
   POLOS.forEach(function(po){
     po.cidades.forEach(function(c){
-      var rs = swResumoCidade(c, datas);
-      var ag = swAgendaDia(c, datas);
-      var temAgenda = ag.some(function(x){return x.length>0;});
-      var sit = rs.n ? '<span class="pill green">✅ lançada</span>' : (temAgenda ? '<span class="pill red">⚠️ falta lançar (há exames na Agenda)</span>' : '<span class="pill gray">sem lançamento</span>');
-      h += '<tr'+(c===st.cidade?' style="background:var(--teal-soft);"':'')+'><td><b>'+esc(c)+'</b> <span style="font-size:10.5px;color:var(--ink-soft);">'+esc(po.nome)+'</span></td>'+
-        '<td style="text-align:center;">'+rs.a+'</td><td style="text-align:center;">'+rs.r+'</td><td>'+sit+'</td>'+
-        '<td><button class="btn btn-ghost" onclick="window.__swCidade(\''+esc(c)+'\')">Abrir</button></td></tr>';
+      out.push({cidade:c, patio:'', polo:po, label:c, sub:false});
+      (pc[c]||[]).forEach(function(pt){ out.push({cidade:c, patio:pt, polo:po, label:c+' ('+pt+')', sub:true}); });
     });
   });
-  h += '</tbody></table></div></div></div>';
+  return out;
+}
+function swRegsSeg(cidade, patio, cat, ini, fim){
+  return (state.diarios||[]).filter(function(d){
+    return d.cidade===cidade && (d.patio||'')===(patio||'') && d.categoria===cat && d.dataISO>=ini && d.dataISO<=fim;
+  });
+}
+function swDiasUteis(ini, fim){
+  var n = 0, d = ini, guard = 0;
+  while(d<=fim && guard++<400){ var dw = new Date(d+'T12:00:00').getDay(); if(dw>=1 && dw<=5) n++; d = isoAddDias(d,1); }
+  return n;
+}
+function swFimMes(mes){ var y=+mes.slice(0,4), m=+mes.slice(5,7); return mes+'-'+String(new Date(y,m,0).getDate()).padStart(2,'0'); }
+function swSituacao(real, esperado){
+  if(!(esperado>0)) return {cls:'gray', txt:'—', ratio:null};
+  var r = real/esperado;
+  if(r>=0.95) return {cls:'green', txt:'no ritmo', ratio:r};
+  if(r>=0.85) return {cls:'amber', txt:'atenção', ratio:r};
+  return {cls:'red', txt:'abaixo do ritmo', ratio:r};
+}
+/* planejado do mês (vagas por cidade/categoria + meta PE) x realizado até a data de referência */
+function swAcompanhamento(mes, ref){
+  var mIni = mes+'-01', mFim = swFimMes(mes);
+  if(ref>mFim) ref = mFim;
+  var md = (state.metasCateg && state.metasCateg[mes]) || {};
+  var vagas = md.vagas || {};
+  var r = {mes:mes, ref:ref, mIni:mIni, mFim:mFim, metaPE:(parseInt(md.meta_global,10)||0), metaPadrao:false,
+           uteisTotal:swDiasUteis(mIni,mFim), uteisPass: ref>=mIni ? swDiasUteis(mIni,ref) : 0,
+           vagasCid:{}, vagasCat:{}, vagasTotal:0, realCid:{}, realCidPat:{}, realCat:{}, realCidCat:{}, real:0};
+  if(!r.metaPE){ r.metaPE = 37000; r.metaPadrao = true; }
+  Object.keys(vagas).forEach(function(c){
+    Object.keys(vagas[c]||{}).forEach(function(k){
+      var v = parseInt(vagas[c][k],10)||0;
+      r.vagasCid[c] = (r.vagasCid[c]||0)+v; r.vagasCat[k] = (r.vagasCat[k]||0)+v; r.vagasTotal += v;
+    });
+  });
+  (state.diarios||[]).forEach(function(d){
+    if(!d.dataISO || d.dataISO<mIni || d.dataISO>ref) return;
+    var n = d.realizados||0, pk = d.cidade+'|'+(d.patio||'');
+    r.real += n; r.realCid[d.cidade] = (r.realCid[d.cidade]||0)+n; r.realCidPat[pk] = (r.realCidPat[pk]||0)+n;
+    r.realCat[d.categoria] = (r.realCat[d.categoria]||0)+n;
+    r.realCidCat[d.cidade+'|'+d.categoria] = (r.realCidCat[d.cidade+'|'+d.categoria]||0)+n;
+  });
+  r.frac = r.uteisTotal ? r.uteisPass/r.uteisTotal : 0;
+  r.esperado = r.metaPE*r.frac;
+  r.proj = r.uteisPass>0 ? Math.round(r.real/r.uteisPass*r.uteisTotal) : 0;
+  r.falta = Math.max(0, r.metaPE-r.real);
+  r.uteisRest = Math.max(0, r.uteisTotal-r.uteisPass);
+  r.porSemanaNec = r.uteisRest>0 ? Math.ceil(r.falta/r.uteisRest*5) : r.falta;
+  return r;
+}
+function swN(n){ return (Math.round(n)||0).toLocaleString('pt-BR'); }
+function renderSemanalHtml(){
+  var st = swEstado(), segs = swSegmentos(st.inicio), seg = swSegAtual(), hoje = hojeLocal();
+  var ehAtual = (st.inicio === segundaDaSemana(hoje));
+  var ref = seg.fim<hoje ? seg.fim : (seg.ini<=hoje ? hoje : seg.fim);
+  var ac = swAcompanhamento(seg.mes, ref);
+  var sit = swSituacao(ac.real, ac.esperado);
+  var linhas = swLinhas();
+  var h = '<div class="card" id="sw-card" style="margin-bottom:16px;">'+
+    '<div class="section-title" style="font-size:14px;">🗓️ Lançamento semanal — exames realizados</div>'+
+    '<div style="font-size:12px;color:var(--ink-soft);margin:-6px 0 10px;">Informe, por cidade, quantos exames foram realizados na semana em cada categoria. Embaixo você acompanha o realizado contra o planejado do mês.</div>'+
+    '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px;">'+
+      '<button class="btn btn-ghost" onclick="window.__swSemana(-1)" title="Semana anterior">◀</button>'+
+      '<div style="font-weight:700;font-size:13.5px;min-width:210px;text-align:center;">Semana de '+swDDMM(segs[0].ini)+' a '+swDDMM(isoAddDias(st.inicio,6))+'/'+isoAddDias(st.inicio,6).slice(0,4)+(ehAtual?' <span class="pill teal">atual</span>':'')+'</div>'+
+      '<button class="btn btn-ghost" onclick="window.__swSemana(1)" title="Próxima semana">▶</button>'+
+      (ehAtual?'':'<button class="btn btn-ghost" onclick="window.__swSemana(0)">Semana atual</button>')+
+      (segs.length>1 ? segs.map(function(sg,i){
+        return '<button class="btn '+(i===st.parte?'btn-primary':'btn-ghost')+'" onclick="window.__swParte('+i+')">'+swDDMM(sg.ini)+(sg.ini!==sg.fim?'–'+swDDMM(sg.fim):'')+' · '+nomeMes(sg.mes)+'</button>';
+      }).join('') : '')+
+    '</div>';
+  if(segs.length>1) h += '<div style="font-size:11.5px;color:var(--amber-dk);margin:-4px 0 8px;">Essa semana passa de um mês para o outro: lance cada trecho separadamente para fechar certo o mês.</div>';
+
+  /* acompanhamento do mês */
+  var pctMeta = ac.metaPE ? Math.round(ac.real/ac.metaPE*100) : 0;
+  var pctEsp = ac.metaPE ? Math.min(100, ac.esperado/ac.metaPE*100) : 0;
+  var corBarra = sit.cls==='green'?'var(--green)':sit.cls==='amber'?'var(--amber)':sit.cls==='red'?'var(--red)':'var(--gray)';
+  var kls = sit.cls==='green'?'verde':sit.cls==='amber'?'amarelo':sit.cls==='red'?'vermelho':'';
+  var projPct = ac.metaPE ? Math.round(ac.proj/ac.metaPE*100) : 0;
+  h += '<div class="section-title" style="font-size:13px;margin-bottom:6px;">📈 Acompanhamento — '+nomeMes(seg.mes)+' <span style="font-weight:400;font-size:11.5px;color:var(--ink-soft);">(até '+dataParaDisplay(ac.ref)+')</span></div>'+
+    '<div class="kpi-tatic-grid" id="sw-kpis">'+
+      '<div class="kpi-tatic"><div class="num">'+swN(ac.metaPE)+'</div><div class="lbl">Meta PE do mês</div><div class="meta">'+(ac.metaPadrao?'padrão — informe a meta em “Vagas por categoria”':'vagas planejadas: '+swN(ac.vagasTotal))+'</div></div>'+
+      '<div class="kpi-tatic '+kls+'"><div class="num">'+swN(ac.real)+'</div><div class="lbl">Realizado no mês</div><div class="meta">'+pctMeta+'% da meta</div></div>'+
+      '<div class="kpi-tatic '+kls+'"><div class="num">'+swN(ac.esperado)+'</div><div class="lbl">Esperado até agora</div><div class="meta">'+(sit.ratio===null?'sem referência':'<b>'+sit.txt+'</b> ('+Math.round(sit.ratio*100)+'% do esperado)')+'</div></div>'+
+      '<div class="kpi-tatic '+(ac.proj>=ac.metaPE?'verde':ac.proj>=ac.metaPE*0.9?'amarelo':'vermelho')+'"><div class="num">'+swN(ac.proj)+'</div><div class="lbl">Projeção do mês (ritmo atual)</div><div class="meta">'+projPct+'% da meta</div></div>'+
+      '<div class="kpi-tatic"><div class="num">'+swN(ac.falta)+'</div><div class="lbl">Falta para a meta</div><div class="meta">'+(ac.falta>0?(ac.uteisRest>0?'precisa de ~'+swN(ac.porSemanaNec)+' por semana (5 dias úteis)':'mês encerrado'):'meta batida ✅')+'</div></div>'+
+    '</div>'+
+    '<div style="position:relative;height:12px;background:var(--gray-soft);border-radius:7px;margin:2px 0 4px;overflow:visible;">'+
+      '<div style="width:'+Math.min(100,pctMeta)+'%;height:100%;background:'+corBarra+';border-radius:7px;"></div>'+
+      '<div title="Esperado até agora" style="position:absolute;left:'+pctEsp.toFixed(1)+'%;top:-3px;width:3px;height:18px;background:var(--ink);border-radius:2px;"></div></div>'+
+    '<div style="font-size:11px;color:var(--ink-soft);margin-bottom:14px;">A barra é o realizado; o traço preto é onde deveria estar hoje (meta × dias úteis seg–sex decorridos ÷ dias úteis do mês). Verde: ≥95% do esperado · amarelo: 85–95% · vermelho: abaixo de 85%.</div>';
+
+  /* planilha da semana: cidades x categorias */
+  h += '<div class="section-title" style="font-size:13px;margin-bottom:6px;">✍️ Realizado na semana'+(segs.length>1?' ('+swDDMM(seg.ini)+(seg.ini!==seg.fim?'–'+swDDMM(seg.fim):'')+')':'')+'</div>'+
+    '<div class="ind-wrap"><table class="ind-table" id="sw-table"><thead><tr><th>Cidade</th>'+
+    CAT_KEYS.map(function(k){ return '<th style="text-align:center;" title="'+esc(catLabel(k))+'">'+k+'</th>'; }).join('')+
+    '<th style="text-align:center;">Total semana</th><th style="text-align:center;">No mês</th><th style="text-align:center;">Planejado (vagas)</th><th style="text-align:center;">% do plano</th><th>Situação</th></tr></thead><tbody>';
+  var polo = null;
+  linhas.forEach(function(L, ri){
+    if(!polo || polo.id!==L.polo.id){
+      polo = L.polo;
+      h += '<tr><td colspan="'+(CAT_KEYS.length+6)+'" style="background:#f0f4f3;font-size:11px;font-weight:700;color:var(--teal-dk);padding:4px 8px;">'+esc(polo.nome)+' — '+esc(polo.regiao)+'</td></tr>';
+    }
+    var temPat = !L.sub && linhas.some(function(x){ return x.cidade===L.cidade && x.sub; });
+    var realMes = L.sub ? (ac.realCidPat[L.cidade+'|'+L.patio]||0) : (temPat ? (ac.realCid[L.cidade]||0) : (ac.realCidPat[L.cidade+'|']||0));
+    var plan = L.sub ? 0 : (ac.vagasCid[L.cidade]||0);
+    var sit2 = plan>0 ? swSituacao(realMes, plan*ac.frac) : {cls:'gray',txt:'—',ratio:null};
+    var tot = 0;
+    h += '<tr><td style="white-space:nowrap;'+(L.sub?'padding-left:22px;color:var(--ink-soft);':'font-weight:700;')+'">'+esc(L.label)+(temPat?' <span style="font-size:10px;color:var(--ink-soft);font-weight:400;" title="“No mês” soma todos os pátios da cidade">+pátios</span>':'')+'</td>';
+    CAT_KEYS.forEach(function(cat){
+      var regs = swRegsSeg(L.cidade, L.patio, cat, seg.ini, seg.fim);
+      var v = regs.reduce(function(sm,x){return sm+(x.realizados||0);},0); tot += v;
+      h += '<td style="text-align:center;padding:3px;"><input type="number" min="0" class="sw-in" id="sw-'+ri+'-'+cat+'" data-cid="'+esc(L.cidade)+'" data-pat="'+esc(L.patio)+'" data-cat="'+cat+'" data-ri="'+ri+'" data-orig="'+v+'" value="'+(v||'')+'" placeholder="0" oninput="window.__swEdit()" style="width:62px;text-align:center;padding:4px;border:1px solid var(--line);border-radius:7px;font-size:12.5px;"></td>';
+    });
+    h += '<td style="text-align:center;font-weight:700;" id="sw-rt-'+ri+'">'+tot+'</td>'+
+      '<td style="text-align:center;">'+swN(realMes)+'</td>'+
+      '<td style="text-align:center;">'+(plan?swN(plan):'<span style="color:var(--ink-soft);">—</span>')+'</td>'+
+      '<td style="text-align:center;">'+(plan?Math.round(realMes/plan*100)+'%':'—')+'</td>'+
+      '<td><span class="pill '+sit2.cls+'">'+sit2.txt+'</span></td></tr>';
+  });
+  h += '<tr style="background:#f6f8fa;font-weight:700;"><td>Total</td>'+
+    CAT_KEYS.map(function(cat){ return '<td style="text-align:center;" id="sw-ct-'+cat+'">0</td>'; }).join('')+
+    '<td style="text-align:center;" id="sw-gt">0</td><td style="text-align:center;">'+swN(ac.real)+'</td><td style="text-align:center;">'+(ac.vagasTotal?swN(ac.vagasTotal):'—')+'</td><td style="text-align:center;">'+(ac.vagasTotal?Math.round(ac.real/ac.vagasTotal*100)+'%':'—')+'</td><td></td></tr>';
+  h += '</tbody></table></div>'+
+    '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0 4px;">'+
+      '<button class="btn btn-primary" id="sw-salvar" onclick="window.__swSalvar()">💾 Salvar semana</button>'+
+      '<button class="btn btn-ghost" onclick="window.__swLimpar()">Limpar campos</button>'+
+      '<button class="btn btn-ghost" onclick="window.__swExport()">⬇️ Exportar resumo mensal (modelo do relatório)</button>'+
+      '<span id="sw-aviso" style="font-size:12px;color:var(--amber-dk);font-weight:600;"></span></div>'+
+    '<div style="font-size:11px;color:var(--ink-soft);margin-bottom:12px;">“No mês” = realizado desde o dia 1 até '+swDDMM(ac.ref)+'. “Planejado” = vagas do mês por cidade (bloco “Vagas por categoria”, acima). A situação compara o realizado com o planejado proporcional aos dias úteis já passados.</div>';
+
+  /* por categoria */
+  h += '<div class="section-title" style="font-size:13px;margin:8px 0 6px;">🏷️ Por categoria — '+nomeMes(seg.mes)+'</div>'+
+    '<div class="ind-wrap"><table class="ind-table"><thead><tr><th>Categoria</th><th style="text-align:center;">Nesta semana</th><th style="text-align:center;">No mês</th><th style="text-align:center;">Planejado</th><th style="text-align:center;">% do plano</th><th>Situação</th></tr></thead><tbody>'+
+    CAT_KEYS.map(function(cat){
+      var sem = 0; (state.diarios||[]).forEach(function(d){ if(d.categoria===cat && d.dataISO>=seg.ini && d.dataISO<=seg.fim) sem += (d.realizados||0); });
+      var rm = ac.realCat[cat]||0, pl = ac.vagasCat[cat]||0, sc = pl>0 ? swSituacao(rm, pl*ac.frac) : {cls:'gray',txt:'—'};
+      if(!sem && !rm && !pl) return '';
+      return '<tr><td><b>'+esc(catLabel(cat))+'</b></td><td style="text-align:center;">'+swN(sem)+'</td><td style="text-align:center;">'+swN(rm)+'</td><td style="text-align:center;">'+(pl?swN(pl):'—')+'</td><td style="text-align:center;">'+(pl?Math.round(rm/pl*100)+'%':'—')+'</td><td><span class="pill '+sc.cls+'">'+sc.txt+'</span></td></tr>';
+    }).join('')+'</tbody></table></div>';
+
+  /* semana a semana do mês */
+  var semanas = [], w0 = segundaDaSemana(ac.mIni);
+  while(w0<=ac.mFim){ semanas.push(w0); w0 = isoAddDias(w0,7); }
+  var acum = 0;
+  h += '<div class="section-title" style="font-size:13px;margin:14px 0 6px;">📅 Semana a semana — '+nomeMes(seg.mes)+'</div>'+
+    '<div class="ind-wrap"><table class="ind-table" id="sw-semanas"><thead><tr><th>Semana</th><th style="text-align:center;">Dias úteis</th><th style="text-align:center;">Esperado na semana</th><th style="text-align:center;">Realizado</th><th style="text-align:center;">Acumulado</th><th style="text-align:center;">Esperado acumulado</th><th style="text-align:center;">% do esperado</th><th>Situação</th></tr></thead><tbody>'+
+    semanas.map(function(w){
+      var ini = w<ac.mIni ? ac.mIni : w, fim = isoAddDias(w,6)>ac.mFim ? ac.mFim : isoAddDias(w,6);
+      var du = swDiasUteis(ini,fim), espSem = ac.uteisTotal ? ac.metaPE*du/ac.uteisTotal : 0;
+      var espAc = ac.uteisTotal ? ac.metaPE*swDiasUteis(ac.mIni,fim)/ac.uteisTotal : 0;
+      var real = 0; (state.diarios||[]).forEach(function(d){ if(d.dataISO>=ini && d.dataISO<=fim) real += (d.realizados||0); });
+      var futura = ini>hoje; if(!futura) acum += real;
+      var sc = futura ? {cls:'gray',txt:'a realizar',ratio:null} : swSituacao(acum, espAc);
+      var sel = (w===st.inicio) || (ini<=seg.ini && fim>=seg.ini);
+      return '<tr style="cursor:pointer;'+(sel?'background:var(--teal-soft);':'')+'" onclick="window.__swIr(\''+w+'\')"><td><b>'+swDDMM(ini)+' a '+swDDMM(fim)+'</b></td><td style="text-align:center;">'+du+'</td><td style="text-align:center;">'+swN(espSem)+'</td>'+
+        '<td style="text-align:center;">'+(futura?'—':swN(real))+'</td><td style="text-align:center;">'+(futura?'—':swN(acum))+'</td><td style="text-align:center;">'+swN(espAc)+'</td>'+
+        '<td style="text-align:center;">'+(sc.ratio===null?'—':Math.round(sc.ratio*100)+'%')+'</td><td><span class="pill '+sc.cls+'">'+sc.txt+'</span></td></tr>';
+    }).join('')+'</tbody></table></div></div>';
   return h;
 }
 function swRecalcTotais(){
   var ins = document.querySelectorAll('#sw-table .sw-in'); if(!ins.length) return;
-  var porDia = [{a:0,r:0},{a:0,r:0},{a:0,r:0},{a:0,r:0},{a:0,r:0},{a:0,r:0},{a:0,r:0}], porCat = {}, ga=0, gr=0;
-  for(var k=0;k<ins.length;k++){
-    var el = ins[k], n = parseInt(el.value,10)||0, tp = el.getAttribute('data-tp'), cat = el.getAttribute('data-cat'), i = +el.getAttribute('data-i');
-    porDia[i][tp] += n; (porCat[cat] = porCat[cat]||{a:0,r:0})[tp] += n;
-    if(tp==='a') ga+=n; else gr+=n;
-    var bad = (tp==='r') && n > (parseInt((document.getElementById('sw-a-'+cat+'-'+i)||{}).value,10)||0);
-    el.style.borderColor = bad ? 'var(--red)' : 'var(--line)';
+  var porLinha = {}, porCat = {}, g = 0, k;
+  for(k=0;k<ins.length;k++){
+    var el = ins[k], n = parseInt(el.value,10)||0, ri = el.getAttribute('data-ri'), cat = el.getAttribute('data-cat');
+    porLinha[ri] = (porLinha[ri]||0)+n; porCat[cat] = (porCat[cat]||0)+n; g += n;
+    el.style.borderColor = n<0 ? 'var(--red)' : 'var(--line)';
   }
-  CAT_KEYS.forEach(function(cat){
-    ['a','r'].forEach(function(tp){ var e=document.getElementById('sw-tot-'+tp+'-'+cat); if(e) e.textContent = (porCat[cat]||{a:0,r:0})[tp]; });
-  });
-  porDia.forEach(function(x,i){ var e=document.getElementById('sw-dia-'+i); if(e) e.textContent = x.a+' / '+x.r; });
-  var g = document.getElementById('sw-tot-geral'); if(g) g.textContent = ga+' / '+gr;
+  Object.keys(porLinha).forEach(function(ri){ var e = document.getElementById('sw-rt-'+ri); if(e) e.textContent = porLinha[ri]; });
+  CAT_KEYS.forEach(function(cat){ var e = document.getElementById('sw-ct-'+cat); if(e) e.textContent = porCat[cat]||0; });
+  var e2 = document.getElementById('sw-gt'); if(e2) e2.textContent = g;
 }
 function swAlterado(){
   var ins = document.querySelectorAll('#sw-table .sw-in');
@@ -4295,108 +4463,88 @@ window.__swSemana = function(delta){
   if(!swConfirmaDescartar()) return;
   var st = swEstado();
   st.inicio = delta===0 ? segundaDaSemana(hojeLocal()) : isoAddDias(st.inicio, 7*delta);
+  st.parte = 0;
+  if(delta===0){ var sg = swSegmentos(st.inicio), h0 = hojeLocal(); sg.forEach(function(x,i){ if(h0>=x.ini && h0<=x.fim) st.parte = i; }); }
   renderPlanejamentoTab();
 };
-window.__swCidade = function(c){
-  if(!swConfirmaDescartar()) { var sel=document.getElementById('sw-cidade'); if(sel) sel.value = swEstado().cidade; return; }
-  var st = swEstado(); st.cidade = c; st.patio = '';
+window.__swIr = function(iso){
+  if(!swConfirmaDescartar()) return;
+  var st = swEstado(); st.inicio = segundaDaSemana(iso); st.parte = 0;
   renderPlanejamentoTab();
   var el = document.getElementById('sw-card'); if(el && el.scrollIntoView) el.scrollIntoView({behavior:'smooth',block:'start'});
 };
-window.__swPatio = function(pt){
-  if(!swConfirmaDescartar()) { var sel=document.getElementById('sw-patio'); if(sel) sel.value = swEstado().patio; return; }
-  swEstado().patio = pt; renderPlanejamentoTab();
+window.__swParte = function(i){
+  if(!swConfirmaDescartar()) return;
+  swEstado().parte = i; renderPlanejamentoTab();
 };
 window.__swLimpar = function(){
   document.querySelectorAll('#sw-table .sw-in').forEach(function(el){ el.value=''; });
   window.__swEdit();
 };
-window.__swCopiarAnterior = function(){
-  var st = swEstado(); if(!st.cidade) return;
-  var ant = swDatas(isoAddDias(st.inicio,-7)), cur = swDatas(st.inicio), n = 0;
-  CAT_KEYS.forEach(function(cat){
-    ant.forEach(function(dt,i){
-      var v = swRegs(st.cidade, st.patio, dt, cat).reduce(function(sm,x){return sm+(x.agendados||0);},0);
-      var el = document.getElementById('sw-a-'+cat+'-'+i);
-      if(el && v>0){ el.value = v; n++; }
-    });
-  });
-  window.__swEdit();
-  showToast(n ? '📋 '+n+' valor(es) de agendados copiados da semana anterior — confira e clique em Salvar.' : 'A semana anterior não tem lançamentos para esta cidade.');
-};
 window.__swSalvar = async function(){
-  var st = swEstado();
-  if(!st.cidade){ showToast('Selecione a cidade.'); return; }
-  var datas = swDatas(st.inicio);
-  /* valida: realizados não pode passar de agendados */
-  var erros = [];
-  CAT_KEYS.forEach(function(cat){
-    datas.forEach(function(dt,i){
-      var a = parseInt((document.getElementById('sw-a-'+cat+'-'+i)||{}).value,10)||0;
-      var r = parseInt((document.getElementById('sw-r-'+cat+'-'+i)||{}).value,10)||0;
-      if(a<0 || r<0 || r>a) erros.push(SW_DIAS[i]+' '+swDDMM(dt)+' / '+catLabel(cat));
-    });
-  });
-  if(erros.length){ showToast('Realizados não pode ser maior que Agendados: '+erros.slice(0,3).join('; ')+(erros.length>3?' (+'+(erros.length-3)+')':'')); return; }
-  var quem = state.perfil.nome+' ('+state.perfil.papel+')', criados=0, alterados=0, removidos=0;
-  CAT_KEYS.forEach(function(cat){
-    datas.forEach(function(dt,i){
-      var elA = document.getElementById('sw-a-'+cat+'-'+i), elR = document.getElementById('sw-r-'+cat+'-'+i);
-      if(!elA || !elR) return;
-      var a = parseInt(elA.value,10)||0, r = parseInt(elR.value,10)||0;
-      var a0 = parseInt(elA.getAttribute('data-orig'),10)||0, r0 = parseInt(elR.getAttribute('data-orig'),10)||0;
-      if(a===a0 && r===r0) return;                           /* célula não mexida: preserva o que já existe */
-      var regs = swRegs(st.cidade, st.patio, dt, cat);
-      if(a===0 && r===0){
-        if(regs.length){ var ids = regs.map(function(x){return x.id;}); state.diarios = state.diarios.filter(function(x){return ids.indexOf(x.id)<0;}); removidos++; }
-        return;
-      }
-      if(regs.length){
-        var reg = regs[0];
-        if(regs.length>1){ var outros = regs.slice(1).map(function(x){return x.id;}); state.diarios = state.diarios.filter(function(x){return outros.indexOf(x.id)<0;}); }   /* consolida duplicados do mesmo dia/categoria */
-        reg.agendados = a; reg.realizados = r; reg.editadoPor = quem; reg.origem = 'semanal'; alterados++;
-      } else {
-        state.diarios.push({
-          id:'DI'+Date.now().toString(36).toUpperCase()+Math.random().toString(36).slice(2,5).toUpperCase(),
-          cidade:st.cidade, patio:st.patio||'', dataISO:dt, mes:dataParaMes(dt), categoria:cat,
-          agendados:a, realizados:r, registradoPor:quem, registradoEm:nowStr(), origem:'semanal'
-        });
-        criados++;
-      }
-    });
-  });
+  var seg = swSegAtual(), hoje = hojeLocal();
+  if(seg.ini>hoje){ showToast('Essa semana ainda não começou — não dá para lançar exames realizados nela.'); return; }
+  var quem = state.perfil.nome+' ('+state.perfil.papel+')', criados=0, alterados=0, removidos=0, invalido=false;
+  var ins = document.querySelectorAll('#sw-table .sw-in'), k;
+  for(k=0;k<ins.length;k++){ var raw = ins[k].value; if(raw!=='' && !(parseInt(raw,10)>=0)) invalido = true; }
+  if(invalido){ showToast('Use apenas números (0 ou mais).'); return; }
+  for(k=0;k<ins.length;k++){
+    var el = ins[k], n = parseInt(el.value,10)||0, n0 = parseInt(el.getAttribute('data-orig'),10)||0;
+    if(n===n0) continue;                                       /* célula não mexida: preserva o que já existe */
+    var cid = el.getAttribute('data-cid'), pat = el.getAttribute('data-pat'), cat = el.getAttribute('data-cat');
+    var regs = swRegsSeg(cid, pat, cat, seg.ini, seg.fim);
+    if(n===0){
+      if(regs.length){ var ids = regs.map(function(x){return x.id;}); state.diarios = state.diarios.filter(function(x){return ids.indexOf(x.id)<0;}); removidos++; }
+      continue;
+    }
+    if(regs.length){
+      var reg = regs[0];
+      if(regs.length>1){ var outros = regs.slice(1).map(function(x){return x.id;}); state.diarios = state.diarios.filter(function(x){return outros.indexOf(x.id)<0;}); }   /* junta lançamentos diários antigos do trecho */
+      reg.realizados = n; reg.agendados = n; reg.editadoPor = quem; reg.origem = 'semanal'; alterados++;
+    } else {
+      state.diarios.push({
+        id:'DI'+Date.now().toString(36).toUpperCase()+Math.random().toString(36).slice(2,5).toUpperCase(),
+        cidade:cid, patio:pat||'', dataISO:(seg.fim<=hoje?seg.fim:hoje), mes:seg.mes, categoria:cat,
+        agendados:n, realizados:n, registradoPor:quem, registradoEm:nowStr(), origem:'semanal', semana:seg.ini
+      });
+      criados++;
+    }
+  }
   if(!criados && !alterados && !removidos){ showToast('Nada foi alterado nesta semana.'); return; }
   var ok = await storageSet('diarios-lista', JSON.stringify(state.diarios), true);
   if(ok===false){ showToast('⚠️ Não foi possível salvar agora. Tente novamente.'); return; }
-  showToast('✅ Semana salva — '+esc(st.cidade)+': '+criados+' novo(s), '+alterados+' atualizado(s)'+(removidos?', '+removidos+' removido(s)':'')+'.');
+  showToast('✅ Semana salva: '+criados+' novo(s), '+alterados+' atualizado(s)'+(removidos?', '+removidos+' removido(s)':'')+'.');
   renderPlanejamentoTab();
 };
+/* resumo mensal no modelo do relatório (categorias nas linhas, cidades nas colunas) */
 window.__swExport = function(){
-  var st = swEstado(), datas = swDatas(st.inicio);
-  var cab = ['Cidade','Pátio','Categoria'];
-  datas.forEach(function(dt,i){ cab.push(SW_DIAS[i]+' '+swDDMM(dt)+' Agendados'); cab.push(SW_DIAS[i]+' '+swDDMM(dt)+' Realizados'); });
-  cab.push('Total Agendados'); cab.push('Total Realizados');
-  var rows = [cab], temDado = false;
-  POLOS.forEach(function(po){ po.cidades.forEach(function(c){
-    var patiosC = [''].concat(((state.metaConfig&&state.metaConfig.patiosCidade)||{})[c]||[]);
-    patiosC.forEach(function(pt){
-      CAT_KEYS.forEach(function(cat){
-        var linha = [c, pt||'(Principal)', catLabel(cat)], ta=0, tr=0, algum=false;
-        datas.forEach(function(dt){
-          var regs = swRegs(c, pt, dt, cat);
-          var a = regs.reduce(function(sm,x){return sm+(x.agendados||0);},0), r = regs.reduce(function(sm,x){return sm+(x.realizados||0);},0);
-          if(regs.length) algum = true;
-          linha.push(regs.length?a:''); linha.push(regs.length?r:''); ta+=a; tr+=r;
-        });
-        linha.push(ta); linha.push(tr);
-        if(algum || (st.cidade===c && !pt)){ rows.push(linha); if(algum) temDado = true; }
-      });
-    });
-  }); });
-  if(!temDado){ showToast('Ainda não há lançamentos nesta semana para exportar — a planilha sai em branco só com a cidade aberta.'); }
-  downloadCSV(rows, 'planilha-semana-'+st.inicio+'.csv');
+  var seg = swSegAtual(), mes = seg.mes, ac = swAcompanhamento(mes, swFimMes(mes));
+  var nomeFrota = {'Santa Cruz':'Sta Cruz do Capibaribe','Afogados':'Afogados da Ingazeira'};
+  var linhas = swLinhas(), ordem = ['A','B','D','E','C','X'];
+  var cats = ordem.filter(function(k){ return k!=='X' || ac.realCat.X; });
+  var cab1 = ['',''], cab2 = ['MENSAL - '+nomeMes(mes),'CATEGORIA'], poloAtual = null;
+  linhas.forEach(function(L){
+    cab1.push(poloAtual!==L.polo.id ? L.polo.nome.replace('Polo ','Polo - ') : ''); poloAtual = L.polo.id;
+    cab2.push((nomeFrota[L.cidade]||L.cidade)+(L.sub?' ('+L.patio+')':''));
+  });
+  cab1.push(''); cab2.push('Total');
+  var rows = [['Exames realizados - '+nomeMes(mes)], cab1, cab2];
+  var colTot = linhas.map(function(){return 0;}), tot = 0;
+  var val = function(L,cat){ return (state.diarios||[]).reduce(function(sm,d){ return sm + ((d.cidade===L.cidade && (d.patio||'')===L.patio && d.categoria===cat && d.dataISO>=ac.mIni && d.dataISO<=ac.mFim) ? (d.realizados||0) : 0); },0); };
+  cats.forEach(function(cat){
+    var linha = ['',cat], soma = 0;
+    linhas.forEach(function(L,i){ var v = val(L,cat); linha.push(v); colTot[i]+=v; soma+=v; });
+    linha.push(soma); tot += soma; rows.push(linha);
+  });
+  rows.push(['Total Ciretran',''].concat(colTot).concat([tot]));
+  var tp = ['Total Polo',''], pol = null, acumPolo = 0, idxPolo = -1;
+  linhas.forEach(function(L,i){
+    if(pol!==L.polo.id){ pol = L.polo.id; idxPolo = tp.length; tp.push(0); } else tp.push('');
+    tp[idxPolo] += colTot[i];
+  });
+  tp.push(''); rows.push(tp);
+  downloadCSV(rows, 'resumo-mensal-'+mes+'.csv');
 };
-
 
 /* ===================================================================
    SUGESTÃO DE ESCALA DE FOLGAS — nenhum colaborador passa de 6 dias seguidos
@@ -4763,57 +4911,7 @@ function renderPlanejamentoTab(){
   htmlRel += '</div>';
   htmlRel += '</div>';
 
-  var html = htmlRel + '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;">'+
-    '<div class="section-title" style="margin:0;">📋 Metas mensais por cidade</div>'+
-    '<button class="btn btn-amber" onclick="window.__exportarPlanejamento()">⬇ Exportar CSV</button>'+
-  '</div>';
-  html += '<div class="table-wrap"><table><thead><tr>'+
-    '<th>Cidade</th><th>Polo</th><th>Responsável</th><th>Papel</th><th>Meta mensal</th><th>Dias previstos</th><th>Dias c/ lançamento</th><th>Realizado (auto)</th><th>% Meta</th><th>Status</th><th>Obs.</th>'+
-  '</tr></thead><tbody>'+
-    state.planejamento.map(function(row, idx){
-      var metaVal  = getMetaMes(row, mes);
-      var diasVal  = getDiasMes(row, mes);
-      var metaProp = row.metasMes && row.metasMes[mes] !== undefined;
-      var diasProp = row.diasPrevistosMap && row.diasPrevistosMap[mes] !== undefined;
-      return '<tr>'+
-        '<td><b>'+esc(row.cidade)+'</b></td>'+
-        '<td class="polo-tag">'+esc(row.poloNome)+'</td>'+
-        '<td><input type="text" value="'+esc(row.responsavel)+'" placeholder="nome" onchange="window.__planUpdate('+idx+', \'responsavel\', this.value)"></td>'+
-        '<td><select onchange="window.__planUpdate('+idx+', \'papel\', this.value)">'+
-          '<option value="">—</option>'+ PAPEIS.map(function(p){return '<option value="'+p+'"'+(p===row.papel?' selected':'')+'>'+esc(p)+'</option>';}).join('') +
-        '</select></td>'+
-        '<td title="'+(metaProp?'Valor definido para este mês':'Herdado do mês anterior — edite para personalizar')+'">'+
-          '<input type="number" min="0" value="'+metaVal+'" style="'+(metaProp?'':'border-color:var(--amber);')+'" onchange="window.__planUpdate('+idx+', \'metaMensal\', this.value, true)">'+
-          (!metaProp?'<div style="font-size:9.5px;color:var(--amber-dk);text-align:center;">↩ herdado</div>':'')+
-        '</td>'+
-        '<td title="'+(diasProp?'Valor definido para este mês':'Herdado do mês anterior')+'">'+
-          '<input type="text" value="'+esc(diasVal)+'" placeholder="ex: 3x/sem" style="'+(diasProp?'':'border-color:var(--amber);')+'" onchange="window.__planUpdate('+idx+', \'diasPrevistos\', this.value)">'+
-          (!diasProp?'<div style="font-size:9.5px;color:var(--amber-dk);text-align:center;">↩ herdado</div>':'')+
-        '</td>'+
-        (function(){
-          var dias = diasComLancamento(row.cidade);
-          return '<td style="text-align:center;"><b class="mono">'+dias+'</b>'+
-            '<div style="font-size:10.5px;color:var(--ink-soft);">dias no mês</div></td>';
-        })()+
-        '<td style="text-align:center;"><b class="mono">'+realizadoMesAtual(row.cidade)+'</b>'+
-          '<div style="font-size:10.5px;color:var(--ink-soft);">'+agendadosMesAtual(row.cidade)+' agend.</div></td>'+
-        (function(){
-          var re=realizadoMesAtual(row.cidade); var mt=metaVal||0;
-          var pct=mt>0?Math.round(re/mt*100):0;
-          var cor=pct>=100?'var(--green)':pct>=60?'var(--amber-dk)':'var(--red)';
-          return '<td><span class="mono" style="font-weight:700;color:'+cor+';">'+pct+'%</span>'+
-            '<div style="height:5px;background:var(--gray-soft);border-radius:3px;margin-top:3px;overflow:hidden;"><div style="width:'+Math.min(100,pct)+'%;height:100%;background:'+cor+';border-radius:3px;"></div></div>'+
-          '</td>';
-        })()+
-        '<td><select style="font-weight:700;" onchange="window.__planUpdate('+idx+', \'status\', this.value)">'+
-          STATUS_PLAN.map(function(s){return '<option value="'+s+'"'+(s===row.status?' selected':'')+'>'+esc(s)+'</option>';}).join('') +
-        '</select></td>'+
-        '<td><input type="text" value="'+esc(row.observacoes)+'" placeholder="notas…" onchange="window.__planUpdate('+idx+', \'observacoes\', this.value)"></td>'+
-      '</tr>';
-    }).join('') +
-  '</tbody></table></div>';
-  html += '<div style="font-size:11.5px;color:var(--ink-soft);margin-top:8px;">Alterações salvas automaticamente e visíveis para todos os perfis.</div>';
-
+  var html = htmlRel;
   /* --- separador --- */
   html += '<hr class="diario-sep">';
 
@@ -4903,7 +5001,7 @@ function renderPlanejamentoTab(){
   });
 
   if(!cidadesComLancamento.length){
-    html += '<div class="empty card"><b>Nenhuma meta ou lançamento encontrado.</b>Configure a meta mensal na tabela acima e registre os exames do dia.</div>';
+    html += '<div class="empty card"><b>Nenhuma meta ou lançamento encontrado.</b>Registre os exames na planilha semanal acima.</div>';
   } else {
     cidadesComLancamento.forEach(function(row){
       var lancamentos = diariosMes.filter(function(d){ return d.cidade===row.cidade; });
@@ -9296,6 +9394,10 @@ window.__exportarFrota = function(){
     {label:'POLO 3', cidades:['Arcoverde','Afogados','Caruaru','Garanhuns','Pesqueira','Belo Jardim']},
     {label:'POLO 4', cidades:['Araripina','Ouricuri','Salgueiro','Serra Talhada','Petrolina']}
   ];
+  EXTRAS_APLICADAS.forEach(function(nome){
+    var ix = POLOS.indexOf(CIDADE_POLO[nome]);
+    if(ix>-1 && polos[ix] && polos[ix].cidades.indexOf(nome)<0) polos[ix].cidades.push(nome);
+  });
   function catToTipo(cat){
     if(!cat) return 'VEÍCULO';
     var c = cat.toUpperCase();
