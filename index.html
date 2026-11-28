@@ -1152,6 +1152,365 @@ window.__salvarPlanAcesso = async function(){
 };
 
 
+/* ===================================================================
+   ORDENS DE MANUTENÇÃO — relatar problema e programar envio à oficina
+   Cada ordem fica em v.manutOrdens[] (persistido em 'veiculos-lista').
+   Fluxo: Relatado → Agendado → Na oficina → Concluído (ou Cancelado).
+   Ao enviar à oficina o veículo vira Indisponível ("Manutenção / quebra"
+   ou "Na Locavel (Oficina)") e volta a Disponível ao concluir.
+=================================================================== */
+var OM_TIPOS = ['Pneu furado / trocar pneu','Embreagem','Freio','Motor','Câmbio / transmissão','Suspensão / direção','Elétrica / bateria','Ar-condicionado','Troca de óleo / filtros','Revisão preventiva','Funilaria / pintura','Vidros / retrovisores','Outro'];
+var OM_URG = ['Baixa','Média','Alta','Crítica'];
+var OM_ABERTOS = ['Relatado','Agendado','Na oficina'];
+var OM_MOTIVOS_AUTO = ['Manutenção / quebra', LOCAVEL_NOME];
+
+function omTodas(){
+  var out = [];
+  (state.veiculos||[]).forEach(function(v){
+    if(v.ativo===false) return;
+    (v.manutOrdens||[]).forEach(function(o){ out.push({v:v, o:o}); });
+  });
+  return out;
+}
+function omAchar(oid){
+  var vs = state.veiculos||[];
+  for(var i=0;i<vs.length;i++){
+    var os = vs[i].manutOrdens||[];
+    for(var j=0;j<os.length;j++) if(os[j].id===oid) return {v:vs[i], o:os[j]};
+  }
+  return null;
+}
+function omAberta(o){ return OM_ABERTOS.indexOf(o.status)>-1; }
+function omAtrasada(o){ return (o.status==='Relatado' || o.status==='Agendado') && !!o.dataProgramadaISO && o.dataProgramadaISO < hojeLocal(); }
+function omAbertasDoVeiculo(v){ return (v.manutOrdens||[]).filter(omAberta); }
+function omOficinas(){
+  var set = {}; set['Locavel'] = 1;
+  omTodas().forEach(function(x){ if(x.o.oficina) set[x.o.oficina] = 1; });
+  return Object.keys(set);
+}
+function omStatusPill(o){
+  var cls = {'Relatado':'amber','Agendado':'teal','Na oficina':'red','Concluído':'green','Cancelado':'gray'}[o.status] || 'gray';
+  return '<span class="pill '+cls+'" style="font-size:10.5px;">'+esc(o.status)+'</span>';
+}
+function omUrgPill(o){
+  var cls = {'Baixa':'gray','Média':'teal','Alta':'amber','Crítica':'red'}[o.urgencia] || 'gray';
+  return '<span class="pill '+cls+'" style="font-size:10.5px;">'+(o.urgencia==='Crítica'?'🚨 ':'')+esc(o.urgencia||'Média')+'</span>';
+}
+function omPillVeic(v){
+  var n = omAbertasDoVeiculo(v).length;
+  return n ? '<span class="pill amber" style="font-size:10.5px;">🛠 '+n+' ordem(ns) aberta(s)</span>' : '';
+}
+function omPersist(){ return storageSet('veiculos-lista', JSON.stringify(state.veiculos), true); }
+function omStamp(v){ v.atualizadoPor = state.perfil.nome+' ('+state.perfil.papel+')'; v.atualizadoEm = nowStr(); }
+
+/* coloca o veículo em Indisponível (se ainda não estiver) e registra no histórico no mesmo padrão do painel */
+function omPararVeiculo(v, motivo){
+  if(v.status==='Indisponível') return false;
+  v.status = 'Indisponível';
+  v.paradoDesdeISO = '';
+  v.motivo = motivo;
+  addHistorico(v, 'status', 'Status alterado para Indisponível', {cidade:v.cidade});
+  addHistorico(v, 'status', 'Motivo: '+motivo, {cidade:v.cidade});
+  return true;
+}
+/* devolve o veículo para Disponível, se ele estava parado por causa da manutenção e não há outra ordem segurando */
+function omLiberarSePossivel(v, ordemAtual){
+  if(v.status!=='Indisponível') return false;
+  if(OM_MOTIVOS_AUTO.indexOf(v.motivo)===-1) return false;
+  var seguraOutra = (v.manutOrdens||[]).some(function(o){
+    return o.id!==ordemAtual.id && omAberta(o) && (o.status==='Na oficina' || o.parouVeiculo);
+  });
+  if(seguraOutra) return false;
+  v.status = 'Disponível'; v.motivo = ''; v.cidadeDestino = ''; v.paradoDesdeISO = '';
+  addHistorico(v, 'status', 'Status alterado para Disponível', {cidade:v.cidade});
+  return true;
+}
+
+function omKpi(icone, valor, label, cor, filtro, ativo){
+  var corMap = {red:'var(--red)',amber:'var(--amber-dk)',teal:'var(--teal-dk)',gray:'var(--ink-soft)',green:'#2E6B49'};
+  return '<div style="background:'+(ativo?'var(--teal-soft)':'#f8f8f8')+';border:1px solid '+(ativo?'var(--teal)':'var(--line)')+';border-radius:10px;padding:8px 12px;cursor:pointer;" onclick="window.__omFiltro(\''+filtro+'\')">'+
+    '<div style="font-size:11px;color:var(--ink-soft);">'+icone+' '+label+'</div>'+
+    '<div style="font-family:Space Grotesk,sans-serif;font-weight:700;font-size:21px;color:'+(corMap[cor]||'var(--ink)')+';">'+valor+'</div></div>';
+}
+
+function omFormHtml(){
+  var fm = state.omForm;
+  if(!fm || !fm.aberto) return '';
+  var ativos = (state.veiculos||[]).filter(function(v){ return v.ativo!==false; });
+  var porCidade = {};
+  ativos.forEach(function(v){ (porCidade[v.cidade||'—'] = porCidade[v.cidade||'—'] || []).push(v); });
+  var optsVeic = '<option value="">Selecione o veículo…</option>' + Object.keys(porCidade).sort().map(function(c){
+    return '<optgroup label="'+esc(c)+'">'+porCidade[c].sort(function(a,b){return (a.nome||'').localeCompare(b.nome||'');}).map(function(v){
+      return '<option value="'+esc(v.id)+'"'+(v.id===fm.vid?' selected':'')+'>'+esc(v.nome||'Veículo')+' — Cat '+esc(v.categoria||'')+(v.status==='Indisponível'?' (indisponível)':'')+'</option>';
+    }).join('')+'</optgroup>';
+  }).join('');
+  var amanha = isoAddDias(hojeLocal(), 1);
+  var inp = 'border:1px solid var(--line);border-radius:6px;padding:6px 8px;font-size:12.5px;width:100%;box-sizing:border-box;';
+  var lab = 'font-size:11px;color:var(--ink-soft);display:block;margin-bottom:3px;font-weight:600;';
+  return '<div class="card" style="margin-bottom:14px;border:2px solid var(--teal);">'+
+    '<div class="section-title" style="margin-bottom:8px;">🛠 Relatar problema / programar oficina</div>'+
+    '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;">'+
+      '<div><label style="'+lab+'">Veículo *</label><select id="om-veic" style="'+inp+'">'+optsVeic+'</select></div>'+
+      '<div><label style="'+lab+'">O que aconteceu / o que precisa? *</label><select id="om-tipo" style="'+inp+'">'+OM_TIPOS.map(function(t){return '<option>'+esc(t)+'</option>';}).join('')+'</select></div>'+
+      '<div><label style="'+lab+'">Urgência</label><select id="om-urg" style="'+inp+'">'+OM_URG.map(function(u){return '<option'+(u==='Média'?' selected':'')+'>'+u+'</option>';}).join('')+'</select></div>'+
+      '<div><label style="'+lab+'">O veículo pode continuar rodando?</label><select id="om-roda" style="'+inp+'"><option value="sim">Sim, pode rodar até ir à oficina</option><option value="nao">Não — parar agora (fica Indisponível)</option></select></div>'+
+    '</div>'+
+    '<div style="margin-top:10px;"><label style="'+lab+'">Descrição do problema (o que foi identificado, quem relatou)</label><textarea id="om-desc" rows="2" placeholder="Ex.: embreagem patinando na subida, identificado pelo instrutor…" style="'+inp+'resize:vertical;"></textarea></div>'+
+    '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;margin-top:10px;">'+
+      '<div><label style="'+lab+'">Quando enviar?</label><select id="om-quando" style="'+inp+'"><option value="relatar">Só relatar (programo depois)</option><option value="agendar">Programar para a data ao lado</option><option value="agora">Enviar à oficina agora</option></select></div>'+
+      '<div><label style="'+lab+'">Data programada</label><input type="date" id="om-data" value="'+amanha+'" style="'+inp+'"></div>'+
+      '<div><label style="'+lab+'">Oficina</label><input type="text" id="om-oficina" list="om-oficinas" placeholder="Ex.: Locavel, Oficina do João…" style="'+inp+'"></div>'+
+      '<div><label style="'+lab+'">Responsável por levar</label><input type="text" id="om-resp" placeholder="Nome…" style="'+inp+'"></div>'+
+    '</div>'+
+    '<div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;">'+
+      '<button class="btn btn-primary" onclick="window.__omSalvar()">Registrar ordem</button>'+
+      '<button class="btn btn-ghost" onclick="window.__omFecharForm()">Cancelar</button>'+
+    '</div></div>';
+}
+
+function omCardHtml(x){
+  var v = x.v, o = x.o, hoje = hojeLocal();
+  var atras = omAtrasada(o);
+  var borda = o.status==='Na oficina' ? 'var(--red)' : (atras || o.urgencia==='Crítica' ? 'var(--amber)' : 'var(--line)');
+  var inp = 'border:1px solid var(--line);border-radius:6px;padding:4px 8px;font-size:11.5px;';
+  var h = '<div style="border:1px solid var(--line);border-left:4px solid '+borda+';border-radius:10px;padding:10px 12px;margin-bottom:8px;background:#fff;">'+
+    '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">'+
+      '<b style="font-size:13px;">'+esc(v.nome||'Veículo')+'</b><span style="font-size:11.5px;color:var(--ink-soft);">Cat '+esc(v.categoria||'')+' · '+esc(v.cidade||'')+'</span>'+
+      omStatusPill(o)+omUrgPill(o)+
+      (atras ? '<span class="pill red" style="font-size:10.5px;">⏰ atrasada '+diasEntreISO(o.dataProgramadaISO, hoje)+'d</span>' : '')+
+      (o.status==='Na oficina' && o.saidaISO ? '<span class="pill amber" style="font-size:10.5px;">🏭 '+Math.max(0, diasEntreISO(o.saidaISO, hoje))+' dia(s) na oficina</span>' : '')+
+    '</div>'+
+    '<div style="font-size:12.5px;margin-top:5px;"><b>'+esc(o.tipo)+'</b>'+(o.descricao?' — '+esc(o.descricao):'')+'</div>'+
+    '<div style="font-size:11px;color:var(--ink-soft);margin-top:3px;">Relatado por '+esc(o.relatadoPor||'—')+' em '+esc(o.relatadoEm||'')+
+      (o.dataProgramadaISO ? ' · 📅 programado para <b>'+dataParaDisplay(o.dataProgramadaISO)+'</b>' : ' · sem data programada')+
+      (o.oficina ? ' · 🏭 '+esc(o.oficina) : '')+(o.responsavel ? ' · 👤 '+esc(o.responsavel) : '')+
+      (o.saidaISO ? ' · saiu em '+dataParaDisplay(o.saidaISO) : '')+
+      (o.retornoISO ? ' · voltou em '+dataParaDisplay(o.retornoISO) : '')+
+      (o.custo ? ' · 💲 R$ '+esc(String(o.custo)) : '')+
+    '</div>'+
+    (o.obsConclusao ? '<div style="font-size:11.5px;margin-top:3px;color:#2E6B49;">✔ '+esc(o.obsConclusao)+'</div>' : '');
+  if(o.status==='Relatado' || o.status==='Agendado'){
+    h += '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:8px;">'+
+      '<input type="date" id="om-dt-'+o.id+'" value="'+esc(o.dataProgramadaISO||isoAddDias(hoje,1))+'" style="'+inp+'">'+
+      '<input type="text" id="om-of-'+o.id+'" list="om-oficinas" placeholder="Oficina…" value="'+esc(o.oficina||'')+'" style="'+inp+'width:150px;">'+
+      '<input type="text" id="om-rs-'+o.id+'" placeholder="Responsável…" value="'+esc(o.responsavel||'')+'" style="'+inp+'width:130px;">'+
+      '<button class="icon-btn" style="color:var(--teal-dk);border-color:var(--teal);" onclick="window.__omProgramar(\''+o.id+'\')">📅 '+(o.status==='Agendado'?'Reagendar':'Programar')+'</button>'+
+      '<button class="icon-btn" style="color:var(--red);border-color:var(--red);" onclick="window.__omEnviar(\''+o.id+'\')">🚚 Enviar à oficina agora</button>'+
+      '<button class="icon-btn" onclick="window.__omCancelar(\''+o.id+'\')">✖ Cancelar</button>'+
+    '</div>';
+  } else if(o.status==='Na oficina'){
+    h += '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:8px;">'+
+      '<input type="text" id="om-obs-'+o.id+'" placeholder="O que foi feito (opcional)…" style="'+inp+'flex:1;min-width:160px;">'+
+      '<input type="text" id="om-custo-'+o.id+'" placeholder="Custo R$ (opcional)" style="'+inp+'width:120px;">'+
+      '<button class="icon-btn" style="color:#2E6B49;border-color:#2E6B49;" onclick="window.__omConcluir(\''+o.id+'\')">✅ Concluir — veículo voltou</button>'+
+      '<button class="icon-btn" onclick="window.__omCancelar(\''+o.id+'\')">✖ Cancelar</button>'+
+    '</div>';
+  }
+  return h+'</div>';
+}
+
+function omListaFiltrada(){
+  var f = (state.omFiltro || 'abertas');
+  var hoje = hojeLocal();
+  var mes = hoje.slice(0,7);
+  var todas = omTodas();
+  var lista = todas.filter(function(x){
+    var o = x.o;
+    if(f==='abertas') return omAberta(o);
+    if(f==='semdata') return (o.status==='Relatado') && !o.dataProgramadaISO;
+    if(f==='agendadas') return o.status==='Agendado';
+    if(f==='oficina') return o.status==='Na oficina';
+    if(f==='atrasadas') return omAtrasada(o);
+    if(f==='concluidas') return o.status==='Concluído' || o.status==='Cancelado';
+    return true;
+  });
+  var urgRank = {'Crítica':0,'Alta':1,'Média':2,'Baixa':3};
+  var stRank = {'Na oficina':0,'Relatado':1,'Agendado':2,'Concluído':3,'Cancelado':4};
+  lista.sort(function(a,b){
+    var aa = omAtrasada(a.o)?0:1, bb = omAtrasada(b.o)?0:1;
+    if(aa!==bb) return aa-bb;
+    if(stRank[a.o.status]!==stRank[b.o.status]) return stRank[a.o.status]-stRank[b.o.status];
+    if(urgRank[a.o.urgencia]!==urgRank[b.o.urgencia]) return (urgRank[a.o.urgencia]||2)-(urgRank[b.o.urgencia]||2);
+    return String(b.o.relatadoISO||'').localeCompare(String(a.o.relatadoISO||''));
+  });
+  return lista;
+}
+
+function renderOrdensManutHtml(){
+  var hoje = hojeLocal(), mes = hoje.slice(0,7);
+  var f = state.omFiltro || 'abertas';
+  var todas = omTodas();
+  var nSemData = todas.filter(function(x){return x.o.status==='Relatado' && !x.o.dataProgramadaISO;}).length;
+  var nAgend = todas.filter(function(x){return x.o.status==='Agendado';}).length;
+  var nOfic = todas.filter(function(x){return x.o.status==='Na oficina';}).length;
+  var nAtras = todas.filter(function(x){return omAtrasada(x.o);}).length;
+  var nConcl = todas.filter(function(x){return x.o.status==='Concluído' && String(x.o.retornoISO||'').slice(0,7)===mes;}).length;
+  var nAbertas = todas.filter(function(x){return omAberta(x.o);}).length;
+  var lista = omListaFiltrada();
+  var h = '<datalist id="om-oficinas">'+omOficinas().map(function(o){return '<option value="'+esc(o)+'">';}).join('')+'</datalist>' + omFormHtml();
+  h += '<div class="card" style="margin-bottom:14px;">'+
+    '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:2px;">'+
+      '<div class="section-title" style="margin:0;">🛠 Ordens de manutenção — problemas relatados e oficina</div>'+
+      '<div style="display:flex;gap:6px;flex-wrap:wrap;">'+
+        '<button class="btn btn-primary" onclick="window.__omForm()">➕ Relatar problema</button>'+
+        '<button class="icon-btn" onclick="window.__omExport()">⬇ CSV</button>'+
+      '</div></div>'+
+    '<div style="font-size:11.5px;color:var(--ink-soft);margin-bottom:10px;">Pneu furado, embreagem, freio… registre aqui, programe o envio e acompanhe até o veículo voltar. Clique num número para filtrar.</div>'+
+    '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px;margin-bottom:12px;">'+
+      omKpi('📋', nAbertas, 'Abertas', 'teal', 'abertas', f==='abertas')+
+      omKpi('❓', nSemData, 'Sem data', 'amber', 'semdata', f==='semdata')+
+      omKpi('📅', nAgend, 'Agendadas', 'teal', 'agendadas', f==='agendadas')+
+      omKpi('🏭', nOfic, 'Na oficina', 'red', 'oficina', f==='oficina')+
+      omKpi('⏰', nAtras, 'Atrasadas', 'red', 'atrasadas', f==='atrasadas')+
+      omKpi('✅', nConcl, 'Concluídas no mês', 'green', 'concluidas', f==='concluidas')+
+    '</div>';
+  if(!lista.length){
+    h += '<div style="font-size:12.5px;color:var(--ink-soft);padding:6px 0;">'+(todas.length ? 'Nenhuma ordem neste filtro.' : 'Nenhuma ordem registrada ainda. Use “Relatar problema” quando um pneu furar ou a equipe identificar algo mecânico.')+'</div>';
+  } else {
+    h += lista.map(omCardHtml).join('');
+  }
+  return h+'</div>';
+}
+
+window.__omFiltro = function(f){
+  state.omFiltro = (state.omFiltro===f && f!=='abertas') ? 'abertas' : f;
+  renderManutencaoTab();
+};
+window.__omForm = function(vid){
+  state.omForm = {aberto:true, vid:vid||''};
+  renderManutencaoTab();
+  var el = document.getElementById('om-veic');
+  if(el && el.scrollIntoView){ try{ el.scrollIntoView({block:'center'}); }catch(e){} }
+};
+window.__omFecharForm = function(){
+  state.omForm = null;
+  renderManutencaoTab();
+};
+window.__omSalvar = async function(){
+  var g = function(id){ var el = document.getElementById(id); return el ? el.value : ''; };
+  var vid = g('om-veic');
+  var v = (state.veiculos||[]).filter(function(x){return x.id===vid;})[0];
+  if(!v){ showToast('Selecione o veículo.'); return; }
+  var tipo = g('om-tipo') || 'Outro';
+  var desc = g('om-desc').trim();
+  if(tipo==='Outro' && !desc){ showToast('Descreva o problema (tipo "Outro").'); return; }
+  var quando = g('om-quando') || 'relatar';
+  var data = g('om-data');
+  if(quando==='agendar' && !data){ showToast('Informe a data programada.'); return; }
+  var oficina = g('om-oficina').trim();
+  var o = {
+    id: 'OM'+Date.now().toString(36).toUpperCase()+Math.floor(Math.random()*36).toString(36).toUpperCase(),
+    tipo: tipo, descricao: desc, urgencia: g('om-urg') || 'Média',
+    status: 'Relatado',
+    relatadoPor: state.perfil.nome+' ('+state.perfil.papel+')',
+    relatadoEm: nowStr(), relatadoISO: hojeLocal(),
+    dataProgramadaISO: quando==='agendar' ? data : '',
+    oficina: oficina, responsavel: g('om-resp').trim(),
+    parouVeiculo: false
+  };
+  if(quando==='agendar') o.status = 'Agendado';
+  if(!v.manutOrdens) v.manutOrdens = [];
+  v.manutOrdens.unshift(o);
+  addHistorico(v, 'manutencao', 'Problema relatado: '+tipo+(desc?' — '+desc:'')+' ['+o.urgencia+']', {cidade:v.cidade});
+  if(quando==='agendar')
+    addHistorico(v, 'manutencao', 'Oficina programada para '+dataParaDisplay(data)+(oficina?' — '+oficina:''), {cidade:v.cidade});
+  var parou = false;
+  if(g('om-roda')==='nao' && quando!=='agora'){
+    parou = omPararVeiculo(v, 'Manutenção / quebra');
+    if(parou) o.parouVeiculo = true;
+  }
+  if(quando==='agora'){
+    omEnviarOrdem(v, o, oficina);
+  }
+  omStamp(v);
+  var ok = await omPersist();
+  state.omForm = null;
+  state.omFiltro = 'abertas';
+  showToast(ok===false ? '⚠️ Não foi possível salvar — tente novamente.' :
+    (quando==='agora' ? '🚚 Ordem registrada e veículo enviado à oficina.' :
+     quando==='agendar' ? '📅 Ordem registrada e oficina programada.' : '✅ Problema relatado.')+(parou?' Veículo marcado como indisponível.':''));
+  renderManutencaoTab();
+};
+
+/* núcleo do envio — usado por "enviar agora" no formulário e pelo botão da ordem */
+function omEnviarOrdem(v, o, oficina){
+  if(oficina) o.oficina = oficina;
+  o.status = 'Na oficina';
+  o.saidaISO = hojeLocal();
+  var motivo = /locavel/i.test(o.oficina||'') ? LOCAVEL_NOME : 'Manutenção / quebra';
+  var parou = omPararVeiculo(v, motivo);
+  if(parou) o.parouVeiculo = true;
+  addHistorico(v, 'manutencao', 'Enviado à oficina'+(o.oficina?' ('+o.oficina+')':'')+': '+o.tipo+(o.responsavel?' | Levou: '+o.responsavel:''), {cidade:v.cidade});
+}
+
+window.__omProgramar = async function(oid){
+  var x = omAchar(oid); if(!x) return;
+  var g = function(id){ var el = document.getElementById(id); return el ? el.value : ''; };
+  var data = g('om-dt-'+oid);
+  if(!data){ showToast('Informe a data programada.'); return; }
+  x.o.dataProgramadaISO = data;
+  x.o.oficina = g('om-of-'+oid).trim();
+  x.o.responsavel = g('om-rs-'+oid).trim();
+  var reag = x.o.status==='Agendado';
+  x.o.status = 'Agendado';
+  addHistorico(x.v, 'manutencao', (reag?'Oficina reagendada':'Oficina programada')+' para '+dataParaDisplay(data)+(x.o.oficina?' — '+x.o.oficina:'')+': '+x.o.tipo, {cidade:x.v.cidade});
+  omStamp(x.v);
+  await omPersist();
+  showToast('📅 Envio à oficina programado para '+dataParaDisplay(data)+'.');
+  renderManutencaoTab();
+};
+window.__omEnviar = async function(oid){
+  var x = omAchar(oid); if(!x) return;
+  var g = function(id){ var el = document.getElementById(id); return el ? el.value : ''; };
+  var rs = g('om-rs-'+oid).trim(); if(rs) x.o.responsavel = rs;
+  omEnviarOrdem(x.v, x.o, g('om-of-'+oid).trim());
+  omStamp(x.v);
+  await omPersist();
+  showToast('🚚 Veículo enviado à oficina — marcado como indisponível.');
+  renderManutencaoTab();
+};
+window.__omConcluir = async function(oid){
+  var x = omAchar(oid); if(!x) return;
+  var g = function(id){ var el = document.getElementById(id); return el ? el.value : ''; };
+  var o = x.o, v = x.v;
+  o.status = 'Concluído';
+  o.retornoISO = hojeLocal();
+  o.obsConclusao = g('om-obs-'+oid).trim();
+  o.custo = g('om-custo-'+oid).trim();
+  addHistorico(v, 'manutencao', 'Manutenção concluída'+(o.oficina?' ('+o.oficina+')':'')+': '+o.tipo+(o.obsConclusao?' — '+o.obsConclusao:''), {cidade:v.cidade});
+  var liberou = omLiberarSePossivel(v, o);
+  if(/^Revis/.test(o.tipo)){ v.ultimaRevisaoISO = hojeLocal(); v.manutTarefaStatus = 'Concluído'; }
+  omStamp(v);
+  await omPersist();
+  showToast(liberou ? '✅ Concluído — veículo voltou a ficar disponível.' : '✅ Ordem concluída.');
+  renderManutencaoTab();
+};
+window.__omCancelar = async function(oid){
+  var x = omAchar(oid); if(!x) return;
+  if(!confirm('Cancelar esta ordem de manutenção?')) return;
+  var o = x.o, v = x.v;
+  var estavaNaOficina = o.status==='Na oficina';
+  o.status = 'Cancelado';
+  o.retornoISO = o.retornoISO || '';
+  addHistorico(v, 'manutencao', 'Ordem de manutenção cancelada: '+o.tipo, {cidade:v.cidade});
+  if(o.parouVeiculo || estavaNaOficina) omLiberarSePossivel(v, o);
+  omStamp(v);
+  await omPersist();
+  showToast('Ordem cancelada.');
+  renderManutencaoTab();
+};
+window.__omExport = function(){
+  var rows = [['Veículo','Categoria','Cidade','Tipo','Descrição','Urgência','Status','Relatado em','Relatado por','Programado para','Oficina','Responsável','Saída','Retorno','Dias na oficina','Custo','Observação']];
+  omListaFiltrada().forEach(function(x){
+    var o = x.o, v = x.v;
+    var dias = o.saidaISO ? diasEntreISO(o.saidaISO, o.retornoISO || hojeLocal()) : '';
+    rows.push([v.nome, v.categoria, v.cidade, o.tipo, o.descricao, o.urgencia, o.status, o.relatadoEm, o.relatadoPor,
+      o.dataProgramadaISO ? dataParaDisplay(o.dataProgramadaISO) : '', o.oficina, o.responsavel,
+      o.saidaISO ? dataParaDisplay(o.saidaISO) : '', o.retornoISO ? dataParaDisplay(o.retornoISO) : '', dias, o.custo, o.obsConclusao]);
+  });
+  downloadCSV(rows, 'ordens-manutencao-'+hojeLocal()+'.csv');
+};
+
 function manutKpiCard(icone, valor, label, cor, filtroKey){
   var corMap = {red:'var(--red)',amber:'var(--amber-dk)',teal:'var(--teal-dk)',gray:'var(--ink-soft)',green:'#2E6B49'};
   return '<div style="background:#f8f8f8;border:1px solid var(--line);border-radius:10px;padding:10px 12px;cursor:pointer;" onclick="window.__filtrarManut(\''+filtroKey+'\')">'+
@@ -1220,7 +1579,7 @@ function renderManutencaoTab(){
   var emDia   = ativos.filter(function(v){ var d=diasAteManutencao(v); return d!==null && d>30; });
   var pctSemData = ativos.length ? Math.round(semData.length/ativos.length*100) : 0;
 
-  var html = '<div class="card" style="margin-bottom:14px;">'+
+  var html = renderOrdensManutHtml() + '<div class="card" style="margin-bottom:14px;">'+
     '<div class="section-title" style="margin-bottom:2px;">🔧 Planejamento de manutenção preventiva</div>'+
     '<div style="font-size:11.5px;color:var(--ink-soft);margin-bottom:12px;">Antecipe paradas antes que virem chamado — clique num número para filtrar a fila abaixo.</div>'+
     '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px;">'+
@@ -1296,6 +1655,7 @@ function renderManutencaoTab(){
         '<div style="display:flex;align-items:center;gap:6px;margin-top:5px;flex-wrap:wrap;">'+
           manutBadge(v)+
           (nMec ? '<span class="pill red" style="font-size:10.5px;">⚠ '+nMec+' chamado(s) mecânico(s) recente(s)</span>' : '')+
+          omPillVeic(v)+
         '</div>'+
         '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:6px;">'+
           '<label style="font-size:11px;color:var(--ink-soft);display:flex;align-items:center;gap:4px;">Última revisão:<input type="date" value="'+esc(v.ultimaRevisaoISO||'')+'" style="border:1px solid var(--line);border-radius:6px;padding:3px 6px;font-size:11.5px;" id="ultr-'+v.id+'" data-vid="'+v.id+'" class="ultr-input"></label>'+
@@ -1303,6 +1663,7 @@ function renderManutencaoTab(){
         '</div>'+
       '</div>'+
       '<div style="display:flex;flex-direction:column;gap:6px;min-width:180px;">'+
+        '<button class="icon-btn" style="color:var(--teal-dk);border-color:var(--teal);" onclick="window.__omForm(\''+v.id+'\')">🛠 Relatar problema</button>'+
         '<input type="text" placeholder="Responsável…" value="'+esc(v.manutResponsavel||'')+'" id="mresp-'+v.id+'" data-vid="'+v.id+'" class="manut-resp-input" style="border:1px solid var(--line);border-radius:6px;padding:4px 8px;font-size:11.5px;">'+
         '<select class="small-select manut-status-select" data-vid="'+v.id+'" id="mstat-'+v.id+'">'+
           ['','Agendado','Concluído'].map(function(s){return '<option value="'+s+'"'+(s===(v.manutTarefaStatus||'')?' selected':'')+'>'+(s||'Pendente')+'</option>';}).join('')+
@@ -3326,6 +3687,20 @@ function renderOverview(){
     if(manutVencida.length) html += '<div class="alert-banner" style="background:var(--red-soft);border-color:#E8B6AC;color:var(--red);">🔧 <div><b>'+manutVencida.length+' veículo(s) com revisão vencida.</b><div style="font-weight:400;margin-top:2px;">'+ manutVencida.map(function(v){return esc(v.nome||'Veículo')+' em '+esc(v.cidade);}).join(' · ') +'</div></div><button class="x" onclick="window.__setTab(\'manutencao\')">ver manutenção</button></div>';
     if(manutVencendo.length) html += '<div class="alert-banner" style="background:var(--amber-soft);border-color:#E8C98A;color:var(--amber-dk);margin-top:6px;">⚠️ <div><b>'+manutVencendo.length+' veículo(s) com revisão nos próximos 7 dias.</b><div style="font-weight:400;margin-top:2px;">'+ manutVencendo.map(function(v){return esc(v.nome||'Veículo')+' em '+esc(v.cidade)+' ('+esc(v.proximaRevisaoISO)+')';}).join(' · ')+'</div></div><button class="x" onclick="window.__setTab(\'manutencao\')">ver manutenção</button></div>';
     if(manutSemData.length) html += '<div class="alert-banner" style="background:#F0F0F0;border-color:var(--line);color:var(--ink-soft);margin-top:6px;">🗓️ <div><b>'+manutSemData.length+' veículo(s) sem data de revisão cadastrada.</b><div style="font-weight:400;margin-top:2px;">Sem essa data, o alerta de vencimento nunca dispara — maior ponto cego da frota.</div></div><button class="x" onclick="window.__setTab(\'manutencao\')">cadastrar datas</button></div>';
+    html += '</div>';
+  }
+
+  /* 🛠 ordens de manutenção (oficina) */
+  var omT = omTodas();
+  var omAtr = omT.filter(function(x){return omAtrasada(x.o);});
+  var omSem = omT.filter(function(x){return x.o.status==='Relatado' && !x.o.dataProgramadaISO && (x.o.urgencia==='Alta' || x.o.urgencia==='Crítica');});
+  var omOfi = omT.filter(function(x){return x.o.status==='Na oficina';});
+  if(omAtr.length || omSem.length || omOfi.length){
+    var omNome = function(arr){ return arr.slice(0,4).map(function(x){return esc(x.v.nome)+' ('+esc(x.o.tipo)+')';}).join(' | '); };
+    html += '<div style="margin-bottom:14px;">';
+    if(omAtr.length) html += '<div class="alert-banner" style="background:var(--red-soft);border-color:#E8B6AC;color:var(--red);">⏰ <div><b>'+omAtr.length+' envio(s) à oficina com data vencida.</b><div style="font-weight:400;margin-top:2px;">'+omNome(omAtr)+'</div></div><button class="x" onclick="window.__setTab(\'manutencao\')">ver ordens</button></div>';
+    if(omSem.length) html += '<div class="alert-banner" style="background:var(--amber-soft);border-color:#E8C98A;color:var(--amber-dk);margin-top:6px;">🛠 <div><b>'+omSem.length+' problema(s) urgente(s) sem oficina programada.</b><div style="font-weight:400;margin-top:2px;">'+omNome(omSem)+'</div></div><button class="x" onclick="window.__setTab(\'manutencao\')">programar</button></div>';
+    if(omOfi.length) html += '<div class="alert-banner" style="background:#F0F0F0;border-color:var(--line);color:var(--ink-soft);margin-top:6px;">🏭 <div><b>'+omOfi.length+' veículo(s) na oficina agora.</b><div style="font-weight:400;margin-top:2px;">'+omNome(omOfi)+'</div></div><button class="x" onclick="window.__setTab(\'manutencao\')">acompanhar</button></div>';
     html += '</div>';
   }
 
