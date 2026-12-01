@@ -3293,13 +3293,24 @@ function examesHoje(data){
       abCats.forEach(function(ac){ if(abIncluiData(w, e, ac, data, false)) cats.push(ac); });
       if(cats.length){
         if(mapa[e.cidade]){ cats.forEach(function(c){if(mapa[e.cidade].cats.indexOf(c)===-1) mapa[e.cidade].cats.push(c);}); if(mapa[e.cidade].semanas.indexOf(w.label)===-1) mapa[e.cidade].semanas.push(w.label); }
-        else { mapa[e.cidade]={cidade:e.cidade,polo:CIDADE_POLO[e.cidade],cats:cats.slice(),status:e.status,semanas:[w.label]}; }
+        else { mapa[e.cidade]={cidade:e.cidade,polo:poloDeCidade(e.cidade),cats:cats.slice(),status:e.status,semanas:[w.label]}; }
       }
     });
   });
   return Object.values(mapa);
 }
 
+/* polo de uma cidade da agenda — tolera nomes fora da lista (ex.: "Recife ( Moto 2)" → polo de Recife) */
+function poloDeCidade(c){
+  var nome = (c||'').toString();
+  if(CIDADE_POLO[nome]) return CIDADE_POLO[nome];
+  var base = nome.replace(/\s*\(.*$/, '').trim();
+  if(CIDADE_POLO[base]) return CIDADE_POLO[base];
+  var chave = nomeSemAcento(base).toLowerCase();
+  var achou = TODAS_CIDADES.filter(function(x){ return nomeSemAcento(x).toLowerCase()===chave; })[0];
+  return (achou && CIDADE_POLO[achou]) || {id:'', nome:'Sem polo'};
+}
+function poloNomeDe(c){ return poloDeCidade(c).nome; }
 function examesDiaEstrito(data){
   /* Estrito — só mostra cidades com dias EXPLICITAMENTE marcados.
      Usado na confirmação operacional diária (check-in). */
@@ -3314,7 +3325,7 @@ function examesDiaEstrito(data){
       abCats.forEach(function(ac){ if(abIncluiData(w, e, ac, data, true)) cats.push(ac); });
       if(cats.length){
         if(mapa[e.cidade]){ cats.forEach(function(c){if(mapa[e.cidade].cats.indexOf(c)===-1) mapa[e.cidade].cats.push(c);}); if(mapa[e.cidade].semanas.indexOf(w.label)===-1) mapa[e.cidade].semanas.push(w.label); }
-        else { mapa[e.cidade]={cidade:e.cidade,polo:CIDADE_POLO[e.cidade],cats:cats.slice(),status:e.status,semanas:[w.label]}; }
+        else { mapa[e.cidade]={cidade:e.cidade,polo:poloDeCidade(e.cidade),cats:cats.slice(),status:e.status,semanas:[w.label]}; }
       }
     });
   });
@@ -3627,6 +3638,14 @@ function ovMontaLayout(html, badges){
 }
 
 function renderOverview(){
+  try{ renderOverviewCore(); }
+  catch(e){
+    console.error('renderOverview:', e);
+    var el = document.getElementById('tabContent');
+    if(el) el.innerHTML = '<div class="card" style="border:2px solid var(--red);"><b style="color:var(--red);">❌ Erro na Visão Geral:</b><br><code style="font-size:12px;">'+esc(e && e.message ? e.message : String(e))+'</code><br><small>'+esc(e && e.stack ? (e.stack.split('\n')[1]||'') : '')+'</small><div style="margin-top:8px;font-size:12px;color:var(--ink-soft);">Envie este texto ao suporte. As demais abas continuam funcionando.</div></div>';
+  }
+}
+function renderOverviewCore(){
   var hoje = hojeLocal();
   var total     = state.chamados.length;
   var aberto    = state.chamados.filter(function(c){return c.status==='Aberto';}).length;
@@ -3870,7 +3889,7 @@ function renderOverview(){
         });
       }
       if(catsAmanha.length){
-        examesAmanha.push({cidade:e.cidade, polo:CIDADE_POLO[e.cidade], cats:catsAmanha, status:e.status});
+        examesAmanha.push({cidade:e.cidade, polo:poloDeCidade(e.cidade), cats:catsAmanha, status:e.status});
       }
     });
   });
@@ -4568,7 +4587,7 @@ window.__excluirChamado = async function(id){
 window.__exportarChamados = function(){
   var rows = [['ID','Título','Cidade','Polo','Categoria','Tipo de problema','Prioridade','Status','Responsável','Papel','Criado em','Atualizado em','Descrição']];
   filteredChamados().forEach(function(c){
-    rows.push([c.id,c.titulo,c.cidade,CIDADE_POLO[c.cidade].nome,catLabel(c.categoria),c.tipoProblema||'',c.prioridade,c.status,c.responsavelNome,c.responsavelPapel,c.criadoEm,c.atualizadoEm||'',c.descricao||'']);
+    rows.push([c.id,c.titulo,c.cidade,poloNomeDe(c.cidade),catLabel(c.categoria),c.tipoProblema||'',c.prioridade,c.status,c.responsavelNome,c.responsavelPapel,c.criadoEm,c.atualizadoEm||'',c.descricao||'']);
   });
   downloadCSV(rows, 'chamados.csv');
 };
@@ -4621,7 +4640,12 @@ function segundaDaSemana(iso){
 }
 function swDDMM(iso){ var p=String(iso).split('-'); return p[2]+'/'+p[1]; }
 function swEstado(){
-  if(!state.semLanc) state.semLanc = {inicio:segundaDaSemana(hojeLocal()), parte:0};
+  if(!state.semLanc){
+    /* abre no trecho (mês) que contém hoje — numa semana que atravessa dois meses, não no 1º trecho */
+    var ini0 = segundaDaSemana(hojeLocal()), h0 = hojeLocal(), p0 = 0;
+    swSegmentos(ini0).forEach(function(x,i){ if(h0>=x.ini && h0<=x.fim) p0 = i; });
+    state.semLanc = {inicio:ini0, parte:p0};
+  }
   if(!state.semLanc.inicio) state.semLanc.inicio = segundaDaSemana(hojeLocal());
   if(!state.semLanc.parte) state.semLanc.parte = 0;
   return state.semLanc;
@@ -5446,7 +5470,7 @@ function renderPlanejamentoTab(){
         '<td>'+esc(dataParaDisplay(d.dataISO))+'</td>'+
         '<td><b>'+esc(d.cidade)+'</b></td>'+
         '<td style="font-size:11.5px;color:var(--teal-dk);font-weight:600;">'+esc(d.patio||'—')+'</td>'+
-        '<td class="polo-tag">'+esc(CIDADE_POLO[d.cidade].nome)+'</td>'+
+        '<td class="polo-tag">'+esc(poloNomeDe(d.cidade))+'</td>'+
         '<td><span class="pill teal">'+esc(catLabel(d.categoria))+'</span></td>'+
         '<td class="mono">'+d.agendados+'</td>'+
         '<td class="mono">'+d.realizados+' <span style="font-size:11px;color:var(--ink-soft);">('+taxa+'%)</span></td>'+
@@ -5908,7 +5932,7 @@ window.__exportarDiarios = function(){
   var rows = [['Data','Cidade','Polo','Categoria','Agendados','Realizados','Taxa (%)','Registrado por','Registrado em']];
   lista.forEach(function(d){
     var taxa = d.agendados>0 ? Math.round(d.realizados/d.agendados*100) : 0;
-    rows.push([dataParaDisplay(d.dataISO),d.cidade,CIDADE_POLO[d.cidade].nome,catLabel(d.categoria),d.agendados,d.realizados,taxa+'%',d.registradoPor,d.registradoEm]);
+    rows.push([dataParaDisplay(d.dataISO),d.cidade,poloNomeDe(d.cidade),catLabel(d.categoria),d.agendados,d.realizados,taxa+'%',d.registradoPor,d.registradoEm]);
   });
   downloadCSV(rows, 'diarios_'+mes+'.csv');
 };
