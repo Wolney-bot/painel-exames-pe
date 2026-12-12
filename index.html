@@ -3347,6 +3347,24 @@ function examesDiaEstrito(data){
   return Object.values(mapa).map(function(x){ x.cats.sort(function(a,b){ return ordemCat.indexOf(a)-ordemCat.indexOf(b); }); return x; });
 }
 
+/* resumo do check-in por polo: confirmações são gravadas por CIDADE (tipo 'conf'); aqui agrupamos por polo */
+function ciResumoPolos(dataISO){
+  var agend = examesDiaEstrito(dataISO);
+  var confs = state.checkins.filter(function(c){ return c.dataISO===dataISO && c.tipo==='conf'; });
+  return POLOS.map(function(p){
+    var cidAg = agend.filter(function(e){ return e.polo && e.polo.id===p.id; }).map(function(e){ return e.cidade; });
+    var cf = confs.filter(function(c){ return poloDeCidade(c.cidade).id===p.id; });
+    var cidConf = {}; cf.forEach(function(c){ cidConf[c.cidade]=c; });
+    var faltam = cidAg.filter(function(c){ return !cidConf[c]; });
+    var ok = cf.filter(function(c){ return c.status==='confirmado'; });
+    var ocor = cf.filter(function(c){ return c.status==='ocorrencia'; });
+    var canc = cf.filter(function(c){ return c.status==='cancelado'; });
+    var total = cidAg.length;
+    var estado = (total===0 && !cf.length) ? 'sem' : (faltam.length ? 'pend' : 'ok');
+    return {polo:p, agendadas:cidAg, confs:cf, faltam:faltam, ok:ok, ocor:ocor, canc:canc, total:total, estado:estado};
+  });
+}
+
 /* examesSabadoExplicito — só cidades com sábado EXPLICITAMENTE em diasSelecionados ou CDE com data exata no sábado */
 function examesSabadoExplicito(data){ return examesDiaEstrito(data); }
 
@@ -3947,18 +3965,23 @@ function renderOverviewCore(){
   /* check-in dos polos hoje */
   html += '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;"><div class="section-title" style="margin:0;">✅ Check-in diário — hoje</div></div>';
   html += '<div class="polo-checkin-grid">';
-  POLOS.forEach(function(p){
-    var ci = checkinsHoje.filter(function(c){return c.polo===p.id;})[0];
-    if(ci){
-      html += '<div class="polo-ci"><div class="polo-ci-head ok">'+esc(p.nome)+' <span style="font-size:10.5px;font-weight:400;">'+esc(ci.responsavel)+'</span></div>'+
-        '<div class="polo-ci-body">'+
-          '<div><b>Roda hoje:</b> '+esc(ci.queRoda||'—')+'</div>'+
-          '<div><b>Risco:</b> '+esc(ci.riscoDia||'—')+'</div>'+
-          (ci.bloqueios && ci.bloqueios.toLowerCase()!=='nenhum' ? '<div style="color:var(--red);"><b>Bloqueio:</b> '+esc(ci.bloqueios)+'</div>' : '')+
-        '</div></div>';
+  ciResumoPolos(hoje).forEach(function(r){
+    var p = r.polo, nConf = r.confs.length;
+    var cab, corpo = '';
+    if(r.estado==='sem'){
+      cab = '<div class="polo-ci-head" style="background:#F1F1EC;color:var(--ink-soft);">'+esc(p.nome)+' <span style="font-size:10.5px;font-weight:400;">sem exames hoje</span></div>';
+      corpo = 'Nenhuma cidade deste polo com exame agendado hoje.';
     } else {
-      html += '<div class="polo-ci"><div class="polo-ci-head pend">'+esc(p.nome)+' <span style="font-size:10.5px;">⏳ pendente</span></div><div class="polo-ci-body">Check-in não realizado hoje.</div></div>';
+      var rotulo = r.estado==='ok' ? '✅ completo' : '⏳ '+(r.total-r.faltam.length)+'/'+r.total+' confirmadas';
+      cab = '<div class="polo-ci-head '+(r.estado==='ok'?'ok':'pend')+'">'+esc(p.nome)+' <span style="font-size:10.5px;">'+rotulo+'</span></div>';
+      if(r.ok.length) corpo += '<div><b>✅ OK:</b> '+r.ok.map(function(c){return esc(c.cidade);}).join(', ')+'</div>';
+      if(r.ocor.length) corpo += '<div style="color:var(--amber-dk);"><b>⚠️ Ocorrência:</b> '+r.ocor.map(function(c){return esc(c.cidade)+(c.obs?' ('+esc(c.obs)+')':'');}).join(', ')+'</div>';
+      if(r.canc.length) corpo += '<div style="color:var(--red);"><b>❌ Cancelado:</b> '+r.canc.map(function(c){return esc(c.cidade)+(c.obs?' ('+esc(c.obs)+')':'');}).join(', ')+'</div>';
+      if(r.faltam.length) corpo += '<div><b>⏳ Falta confirmar:</b> '+r.faltam.map(esc).join(', ')+'</div>';
+      var quem = r.confs.length ? r.confs[0].responsavel : '';
+      if(quem) corpo += '<div style="font-size:11px;margin-top:3px;">Por '+esc(quem)+'</div>';
     }
+    html += '<div class="polo-ci">'+cab+'<div class="polo-ci-body">'+corpo+'</div></div>';
   });
   html += '</div><div style="text-align:right;margin-bottom:14px;"><button class="btn btn-primary" onclick="window.__setTab(\'checkin\')">+ Fazer check-in →</button></div>';
 
@@ -4184,8 +4207,7 @@ function renderOverviewCore(){
     var nAlertas = (manutVencida.length||0)+(manutVencendo.length||0)+(manutSemData.length||0)+(demandasVencidas.length||0)+(demandasHoje2.length||0)+
                    (alertasVeicCDE.length||0)+(examesSabado.length||0)+(examesDomingo.length||0)+(examesAmanha.length||0);
     var nIndisp = state.veiculos.filter(function(v){ return v.ativo!==false && v.status==='Indisponível'; }).length;
-    var poloIdsCi = {}; checkinsHoje.forEach(function(c){ poloIdsCi[c.polo]=1; });
-    var nCiPend = POLOS.filter(function(p){ return !poloIdsCi[p.id]; }).length;
+    var nCiPend = ciResumoPolos(hoje).filter(function(r){ return r.estado==='pend'; }).length;
     var badges = {
       alertas:  {n:nAlertas, cls:nAlertas?'red':'green'},
       indisp:   {n:nIndisp,  cls:nIndisp?'red':'green'},
