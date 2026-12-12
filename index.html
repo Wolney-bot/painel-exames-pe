@@ -1353,7 +1353,7 @@ function renderOrdensManutHtml(){
       '<div class="section-title" style="margin:0;">🛠 Ordens de manutenção — problemas relatados e oficina</div>'+
       '<div style="display:flex;gap:6px;flex-wrap:wrap;">'+
         '<button class="btn btn-primary" onclick="window.__omForm()">➕ Relatar problema</button>'+
-        '<button class="icon-btn" onclick="window.__omExport()">⬇ CSV</button>'+
+        '<button class="icon-btn" onclick="window.__omExport()">⬇ Excel</button>'+
       '</div></div>'+
     '<div style="font-size:11.5px;color:var(--ink-soft);margin-bottom:10px;">Pneu furado, embreagem, freio… registre aqui, programe o envio e acompanhe até o veículo voltar. Clique num número para filtrar.</div>'+
     '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px;margin-bottom:12px;">'+
@@ -1508,7 +1508,7 @@ window.__omExport = function(){
       o.dataProgramadaISO ? dataParaDisplay(o.dataProgramadaISO) : '', o.oficina, o.responsavel,
       o.saidaISO ? dataParaDisplay(o.saidaISO) : '', o.retornoISO ? dataParaDisplay(o.retornoISO) : '', dias, o.custo, o.obsConclusao]);
   });
-  downloadCSV(rows, 'ordens-manutencao-'+hojeLocal()+'.csv');
+  downloadPlanilha(rows, 'ordens-manutencao-'+hojeLocal()+'.xlsx', {aba:'Ordens de manutenção'});
 };
 
 function manutKpiCard(icone, valor, label, cor, filtroKey){
@@ -2184,7 +2184,7 @@ function renderGestaoTab(){
         +'<div style="padding:14px;">';
       html+='<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(155px,1fr));gap:8px;margin-bottom:8px;">';
       html+='<label style="font-size:12px;font-weight:600;">Colaborador<select id="aus-colab" style="display:block;width:100%;border:1px solid var(--line);border-radius:7px;padding:5px 8px;font-size:12px;margin-top:2px;"><option value="">Selecione</option>'+colabors.map(function(c){return '<option value="'+c.id+'">'+esc(c.nome)+'</option>';}).join('')+'</select></label>';
-      html+='<label style="font-size:12px;font-weight:600;">Tipo<select id="aus-tipo" style="display:block;width:100%;border:1px solid var(--line);border-radius:7px;padding:5px 8px;font-size:12px;margin-top:2px;">'+TIPOS_AUS.map(function(t){return '<option>'+esc(t)+'</option>';}).join('')+'</select></label>';
+      html+='<label style="font-size:12px;font-weight:600;">Tipo<select id="aus-tipo" style="display:block;width:100%;border:1px solid var(--line);border-radius:7px;padding:5px 8px;font-size:12px;margin-top:2px;">'+TIPOS_AUS.map(function(t){ var rot = t==='Folga' ? 'Folga (descanso obrigatório · 7º dia)' : t==='Folga compensatória' ? 'Folga compensatória (banco de horas)' : t; return '<option value="'+esc(t)+'">'+esc(rot)+'</option>'; }).join('')+'</select></label>';
       html+='<label style="font-size:12px;font-weight:600;">Início<input id="aus-ini" type="date" value="'+hj+'" style="display:block;width:100%;border:1px solid var(--line);border-radius:7px;padding:5px 8px;font-size:12px;margin-top:2px;"></label>';
       html+='<label style="font-size:12px;font-weight:600;">Fim<input id="aus-fim" type="date" value="'+hj+'" style="display:block;width:100%;border:1px solid var(--line);border-radius:7px;padding:5px 8px;font-size:12px;margin-top:2px;"></label>';
       html+='<label style="font-size:12px;font-weight:600;">Substituto<select id="aus-sub" style="display:block;width:100%;border:1px solid var(--line);border-radius:7px;padding:5px 8px;font-size:12px;margin-top:2px;"><option value="">— sem substituto —</option>'+colabors.map(function(c){return '<option value="'+c.id+'">'+esc(c.nome)+'</option>';}).join('')+'</select></label>';
@@ -2287,6 +2287,7 @@ function renderGestaoTab(){
       });
 
       /* ── Seção Recife ── */
+      html += renderControle7Html();
       html += '<div class="section-title" style="margin-bottom:6px;">📋 Escala de Folgas — Recife · '+nomeMes(mes)+'</div>';
       html += '<div style="font-size:12px;color:var(--ink-soft);margin-bottom:12px;">'
         +'Funcionários de Recife que trabalharam <b>Sábado E Domingo</b> na força tarefa recebem sugestão de 1 folga compensatória. '
@@ -2308,22 +2309,35 @@ function renderGestaoTab(){
           /* Ordena pares por dataSab e folgas por inicio — match greedy */
           lista.sort(function(a,b){return a.dataSab.localeCompare(b.dataSab);});
           var regOrdem = regBrutos.slice().sort(function(a,b){return a.inicio.localeCompare(b.inicio);});
-          /* Para cada par, tenta casar com a folga mais antiga que seja >= dataSab */
-          var matchedRegs = lista.map(function(par){
+          /* Vínculo da folga com o fim de semana:
+             A) pela referência gravada na observação ("ref. 12/12/2026 e 13/12/2026") — vale inclusive
+                para folga tirada ANTES do fim de semana trabalhado (ex.: sexta-feira);
+             B) sem referência: a folga mais antiga a partir do sábado do par. */
+          var refDe = function(a){ var m = /ref\.\s*(\d{2}\/\d{2}\/\d{4})\s*e\s*(\d{2}\/\d{2}\/\d{4})/.exec(a.obs||''); return m ? {sab:m[1], dom:m[2]} : null; };
+          var matchedRegs = lista.map(function(){ return null; });
+          lista.forEach(function(par, i){
             for(var ri=0;ri<regOrdem.length;ri++){
-              if(regOrdem[ri].inicio>=par.dataSab){
-                return regOrdem.splice(ri,1)[0]; /* consume a folga */
-              }
+              var rf = refDe(regOrdem[ri]);
+              if(rf && rf.sab===par.dSab && rf.dom===par.dDom){ matchedRegs[i] = regOrdem.splice(ri,1)[0]; break; }
             }
-            return null; /* par sem folga correspondente */
           });
-          var saldo = matchedRegs.filter(function(r){return !r;}).length;
+          lista.forEach(function(par, i){
+            if(matchedRegs[i]) return;
+            for(var ri=0;ri<regOrdem.length;ri++){
+              if(refDe(regOrdem[ri])) continue;            /* já referencia outro fim de semana */
+              if(regOrdem[ri].inicio>=par.dataSab){ matchedRegs[i] = regOrdem.splice(ri,1)[0]; break; }
+            }
+          });
+          /* pendente = fim de semana já concluído (domingo <= hoje) sem folga; os demais estão "a cumprir" */
+          var hojeF = hojeLocal();
+          var saldo = lista.filter(function(par,i){ return !matchedRegs[i] && par.dataDom<=hojeF; }).length;
+          var aCumprir = lista.filter(function(par,i){ return !matchedRegs[i] && par.dataDom>hojeF; }).length;
 
           html += '<div style="background:#fff;border:1.5px solid '+(saldo>0?'#FFBBBB':'#6FCF97')+';border-radius:12px;padding:12px 14px;margin-bottom:10px;">';
           html += '<div style="display:flex;align-items:center;gap:10px;margin-bottom:8px;flex-wrap:wrap;">';
           html += '<span style="font-weight:700;font-size:13.5px;">'+esc(nome)+'</span>';
           html += '<span style="font-size:12px;color:var(--ink-soft);">Recife · '+lista.length+' fim(ns) de semana</span>';
-          html += '<span style="font-size:12px;font-weight:700;'+(saldo>0?'color:var(--red)':'color:#276749')+';margin-left:auto;">'+(saldo>0?saldo+' folga(s) pendente(s)':'✅ Em dia')+'</span>';
+          html += '<span style="font-size:12px;font-weight:700;'+(saldo>0?'color:var(--red)':(aCumprir>0?'color:var(--amber-dk)':'color:#276749'))+';margin-left:auto;">'+(saldo>0?saldo+' folga(s) pendente(s)':(aCumprir>0?'⏳ '+aCumprir+' fim de semana a cumprir':'✅ Em dia'))+'</span>';
           html += '</div>';
 
           lista.forEach(function(par, idx){
@@ -3329,7 +3343,8 @@ function examesDiaEstrito(data){
       }
     });
   });
-  return Object.values(mapa);
+  var ordemCat = ['A','B','C','D','E','X'];
+  return Object.values(mapa).map(function(x){ x.cats.sort(function(a,b){ return ordemCat.indexOf(a)-ordemCat.indexOf(b); }); return x; });
 }
 
 /* examesSabadoExplicito — só cidades com sábado EXPLICITAMENTE em diasSelecionados ou CDE com data exata no sábado */
@@ -3456,7 +3471,7 @@ function renderDashIndisponiveisHtml(){
       motivosAll.map(function(c){return '<option value="'+esc(c)+'"'+(f.motivo===c?' selected':'')+'>'+esc(c)+'</option>';}).join('')+'</select>'+
     ((f.cidade||f.cat||f.motivo)?'<button class="btn btn-ghost" onclick="window.__indFiltro(\'\',\'\')">Limpar</button>':'')+
     '<span style="flex:1"></span>'+
-    '<button class="btn btn-ghost" onclick="window.__exportIndispCSV()">⬇️ Exportar CSV</button>'+
+    '<button class="btn btn-ghost" onclick="window.__exportIndispCSV()">⬇️ Exportar Excel (XLSX)</button>'+
   '</div></div>';
 
   if(!todosInd.length){
@@ -3571,7 +3586,7 @@ window.__exportIndispCSV = function(){
       (v.motivo==='Outro' && v.motivoOutroDescricao) ? v.motivoOutroDescricao : (v.locavelObs||v.motivoApoioObs||''),
       x.iso?dataParaDisplay(x.iso):'', x.dias===null?'':x.dias, x.fonte||'']);
   });
-  downloadCSV(rows, 'veiculos-indisponiveis-'+hojeLocal()+'.csv');
+  downloadPlanilha(rows, 'veiculos-indisponiveis-'+hojeLocal()+'.xlsx', {aba:'Veículos indisponíveis'});
 };
 
 /* ===================================================================
@@ -3707,6 +3722,15 @@ function renderOverviewCore(){
     if(manutVencendo.length) html += '<div class="alert-banner" style="background:var(--amber-soft);border-color:#E8C98A;color:var(--amber-dk);margin-top:6px;">⚠️ <div><b>'+manutVencendo.length+' veículo(s) com revisão nos próximos 7 dias.</b><div style="font-weight:400;margin-top:2px;">'+ manutVencendo.map(function(v){return esc(v.nome||'Veículo')+' em '+esc(v.cidade)+' ('+esc(v.proximaRevisaoISO)+')';}).join(' · ')+'</div></div><button class="x" onclick="window.__setTab(\'manutencao\')">ver manutenção</button></div>';
     if(manutSemData.length) html += '<div class="alert-banner" style="background:#F0F0F0;border-color:var(--line);color:var(--ink-soft);margin-top:6px;">🗓️ <div><b>'+manutSemData.length+' veículo(s) sem data de revisão cadastrada.</b><div style="font-weight:400;margin-top:2px;">Sem essa data, o alerta de vencimento nunca dispara — maior ponto cego da frota.</div></div><button class="x" onclick="window.__setTab(\'manutencao\')">cadastrar datas</button></div>';
     html += '</div>';
+  }
+
+  /* ⚖️ 7º dia consecutivo */
+  var c7 = []; try{ c7 = sfControle7(hoje).filter(function(x){ return x.st==='vencida' || x.st==='urgente'; }); }catch(e7){ c7 = []; }
+  if(c7.length){
+    var c7v = c7.filter(function(x){return x.st==='vencida';}).length;
+    html += '<div style="margin-bottom:14px;"><div class="alert-banner" style="background:'+(c7v?'var(--red-soft)':'var(--amber-soft)')+';border-color:'+(c7v?'#E8B6AC':'#E8C98A')+';color:'+(c7v?'var(--red)':'var(--amber-dk)')+';">⚖️ <div><b>'+
+      (c7v ? c7v+' colaborador(es) com o 7º dia seguido trabalhado' : c7.length+' colaborador(es) precisam folgar até amanhã (7º dia)')+'.</b><div style="font-weight:400;margin-top:2px;">'+
+      c7.slice(0,5).map(function(x){ return esc(x.c.nome)+' ('+(x.mais?'14+':x.seq)+' dias)'; }).join(' | ')+(c7.length>5?' …':'')+'</div></div><button class="x" onclick="window.__ir7dia()">ver controle</button></div></div>';
   }
 
   /* 🛠 ordens de manutenção (oficina) */
@@ -4375,7 +4399,7 @@ function renderChamadosTab(){
     '</select>'+
     '<input id="flt-q" type="text" placeholder="Buscar por título… (Enter)" value="'+esc(f.q)+'" onkeyup="if(event.key===\'Enter\')window.__setFiltro(\'q\', this.value)">'+
     '<button class="btn btn-ghost" onclick="window.__limparFiltros()">Limpar filtros</button>'+
-    '<button class="btn btn-amber" style="margin-left:auto;" onclick="window.__exportarChamados()">⬇ Exportar CSV</button>'+
+    '<button class="btn btn-amber" style="margin-left:auto;" onclick="window.__exportarChamados()">⬇ Exportar Excel (XLSX)</button>'+
     '<button class="btn btn-primary" onclick="window.__toggleForm()">+ Abrir chamado</button>'+
   '</div>';
 
@@ -4589,7 +4613,7 @@ window.__exportarChamados = function(){
   filteredChamados().forEach(function(c){
     rows.push([c.id,c.titulo,c.cidade,poloNomeDe(c.cidade),catLabel(c.categoria),c.tipoProblema||'',c.prioridade,c.status,c.responsavelNome,c.responsavelPapel,c.criadoEm,c.atualizadoEm||'',c.descricao||'']);
   });
-  downloadCSV(rows, 'chamados.csv');
+  downloadPlanilha(rows, 'chamados.xlsx', {aba:'Chamados'});
 };
 
 /* ===================================================================
@@ -4942,7 +4966,7 @@ window.__swExport = function(){
     tp[idxPolo] += colTot[i];
   });
   tp.push(''); rows.push(tp);
-  downloadCSV(rows, 'resumo-mensal-'+mes+'.csv');
+  downloadPlanilha(rows, 'resumo-mensal-'+mes+'.xlsx', {aba:'Resumo mensal', negrito:[0,1,2,rows.length-1], filtro:false, congelar:false});
 };
 
 /* ===================================================================
@@ -4990,10 +5014,115 @@ function sfSeqMax(cells, s0){
   cells.forEach(function(c){ if(c==='T'||c==='FT'){ cur++; if(cur>mx) mx=cur; } else cur = 0; });
   return mx;
 }
+/* ===================================================================
+   CONTROLE DO 7º DIA — ninguém pode trabalhar o 7º dia seguido
+   Regras do painel (mesmas da sugestão de escala):
+   • Dia trabalhado = dia útil da cidade (seg-sex / seg-sab / todos) ou dia de força tarefa.
+   • Cidade que funciona todos os dias (ex.: Recife): no sábado/domingo SÓ trabalha quem está na lista
+     da força tarefa daquela data; quem não está na lista está de folga (quando a lista foi lançada).
+   • Qualquer ausência (folga, folga compensatória, férias, atestado, feriado…) interrompe a sequência.
+=================================================================== */
+function sfFtRoster(ini, n){
+  /* cidade -> {data:true} das datas em que existe lista de força tarefa lançada */
+  var out = {}, de = isoAddDias(ini,-8), ate = isoAddDias(ini,n);
+  var meses = {}; meses[dataParaMes(de)]=1; meses[dataParaMes(ate)]=1; meses[dataParaMes(ini)]=1;
+  Object.keys(meses).forEach(function(m){
+    var esc = (state.gestaoEscala && state.gestaoEscala[m]) || {};
+    Object.keys(esc).forEach(function(k){
+      var pos = k.indexOf('_c_'); if(pos<0 || k.slice(-6)==='_turno' || k.slice(-7)==='_locked') return;
+      if(!Array.isArray(esc[k]) || !esc[k].length) return;
+      var dt = k.slice(0,pos); if(dt<de || dt>ate) return;
+      var cid = k.slice(pos+3); (out[cid] = out[cid]||{})[dt] = true;
+    });
+  });
+  return out;
+}
+/* célula do dia: 'T' trabalha · 'FT' força tarefa · 'X' folga/cidade fechada · 'Fe' folga lançada · 'A' outra ausência */
+function sfCelula(c, cfg, ftc, rost, d){
+  var a = sfAusenciaNoDia(c.id, d);
+  if(a) return (a.tipo==='Folga'||a.tipo==='Folga compensatória') ? 'Fe' : 'A';
+  if(!sfAbre(cfg.modo,d)) return ftc[d] ? 'FT' : 'X';
+  var dw = sfDow(d);
+  if(cfg.modo==='todos' && (dw===0||dw===6) && rost[c.cidade] && rost[c.cidade][d]) return ftc[d] ? 'FT' : 'X';
+  return ftc[d] ? 'FT' : 'T';
+}
+function sfControle7(hojeIso){
+  var ini = isoAddDias(hojeIso,-14), n = 22;
+  var ft = sfFtMapa(ini, n), rost = sfFtRoster(ini, n);
+  var ativos = (state.colaboradores||[]).filter(function(c){ return (c.status||'Ativo')==='Ativo' && c.cidade; });
+  var cont = {}; ativos.forEach(function(c){ cont[c.cidade] = (cont[c.cidade]||0)+1; });
+  var trab = function(x){ return x==='T'||x==='FT'; };
+  var out = [];
+  ativos.forEach(function(c){
+    var cfg = sfCfgCidade(c.cidade, cont[c.cidade]), ftc = ft[c.nome] || {};
+    var cel = function(d){ return sfCelula(c, cfg, ftc, rost, d); };
+    var seq = 0, k;
+    if(trab(cel(hojeIso))){
+      seq = 1;
+      for(k=1;k<=14;k++){ if(trab(cel(isoAddDias(hojeIso,-k)))) seq++; else break; }
+    }
+    var desde = seq ? isoAddDias(hojeIso, -(seq-1)) : '';
+    var limite = seq ? isoAddDias(desde, 6) : '';           /* o 7º dia seguido — tem que estar de folga */
+    var prog = '';
+    if(seq){ for(k=1;k<=7;k++){ var dq = isoAddDias(hojeIso,k); if(dq>limite) break; if(!trab(cel(dq))){ prog = dq; break; } } }
+    var st = 'ok';
+    if(seq>=7) st = 'vencida';
+    else if(prog) st = (seq>=5 ? 'programada' : 'ok');
+    else if(seq===6) st = 'urgente';
+    else if(seq===5) st = 'atencao';
+    out.push({c:c, seq:seq, mais:(seq>14), desde:desde, limite:limite, prog:prog, st:st});
+  });
+  var rank = {vencida:0, urgente:1, atencao:2, programada:3, ok:4};
+  out.sort(function(a,b){ return (rank[a.st]-rank[b.st]) || (b.seq-a.seq) || String(a.c.nome).localeCompare(String(b.c.nome)); });
+  return out;
+}
+function renderControle7Html(){
+  var hoje = hojeLocal();
+  var lista = sfControle7(hoje);
+  var cont = {vencida:0, urgente:0, atencao:0, programada:0, ok:0};
+  lista.forEach(function(x){ cont[x.st]++; });
+  var cor = {vencida:'var(--red)', urgente:'var(--amber-dk)', atencao:'#856404', programada:'var(--teal-dk)', ok:'#276749'};
+  var lbl = {vencida:'🔴 7º dia já trabalhado', urgente:'🟠 Amanhã é o 7º dia', atencao:'🟡 Atenção', programada:'🟢 Folga já prevista', ok:'🟢 Em dia'};
+  var linha = function(x){
+    var det;
+    if(x.st==='vencida') det = 'Trabalhando desde '+dataParaDisplay(x.desde)+' — o 7º dia foi '+dataParaDisplay(x.limite)+'. Dar folga <b>já</b>.';
+    else if(x.st==='urgente') det = 'Trabalhando desde '+dataParaDisplay(x.desde)+' — precisa folgar até <b>'+dataParaDisplay(x.limite)+'</b>.';
+    else if(x.st==='atencao') det = 'Trabalhando desde '+dataParaDisplay(x.desde)+' — programar folga até <b>'+dataParaDisplay(x.limite)+'</b>.';
+    else if(x.st==='programada') det = 'Folga prevista em <b>'+dataParaDisplay(x.prog)+'</b> (limite '+dataParaDisplay(x.limite)+').';
+    else det = x.seq ? 'Trabalhando desde '+dataParaDisplay(x.desde)+'.' : 'Folgando hoje.';
+    return '<tr><td style="padding:5px 8px;font-weight:600;">'+esc(x.c.nome)+'</td><td style="padding:5px 8px;color:var(--ink-soft);">'+esc(x.c.cidade)+'</td>'+
+      '<td style="padding:5px 8px;text-align:center;font-weight:700;color:'+cor[x.st]+';">'+(x.mais?'14+':x.seq)+'</td>'+
+      '<td style="padding:5px 8px;font-size:11.5px;">'+lbl[x.st]+'</td><td style="padding:5px 8px;font-size:11.5px;">'+det+'</td></tr>';
+  };
+  var risco = lista.filter(function(x){ return x.st!=='ok'; });
+  var h = '<div class="card" style="margin-bottom:14px;border:1.5px solid '+(cont.vencida?'var(--red)':cont.urgente?'var(--amber)':'var(--line)')+';">'+
+    '<div class="section-title" style="margin-bottom:4px;">⚖️ Controle do 7º dia — ninguém trabalha o 7º dia seguido</div>'+
+    '<div style="font-size:12px;color:var(--ink-soft);margin-bottom:8px;">Hoje, '+dataParaDisplay(hoje)+'. Conta os dias seguidos trabalhados de cada colaborador (dias de funcionamento da cidade + força tarefa). '+
+      'Em cidade que funciona todos os dias, no sábado/domingo trabalha <b>só quem está na lista da força tarefa</b>; quem não está, está de folga.</div>'+
+    '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">'+
+      '<span class="pill red">🔴 '+cont.vencida+' com 7º dia trabalhado</span><span class="pill amber">🟠 '+cont.urgente+' folgam até amanhã</span>'+
+      '<span class="pill gray">🟡 '+cont.atencao+' em atenção (5 dias)</span><span class="pill green">🟢 '+(cont.programada+cont.ok)+' em dia</span></div>';
+  if(risco.length){
+    h += '<div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:12.5px;"><thead><tr style="background:var(--teal);color:#fff;"><th style="padding:5px 8px;text-align:left;">Colaborador</th><th style="padding:5px 8px;text-align:left;">Cidade</th><th style="padding:5px 8px;">Dias seguidos</th><th style="padding:5px 8px;text-align:left;">Situação</th><th style="padding:5px 8px;text-align:left;">O que fazer</th></tr></thead><tbody>'+risco.map(linha).join('')+'</tbody></table></div>';
+  } else {
+    h += '<div style="font-size:12.5px;color:#276749;font-weight:600;">✅ Ninguém está perto do 7º dia seguido.</div>';
+  }
+  h += '<details style="margin-top:8px;"><summary style="cursor:pointer;font-size:12px;color:var(--teal-dk);font-weight:600;">Como lançar: folga obrigatória x folga compensatória</summary>'+
+    '<div style="font-size:12px;color:var(--ink-soft);margin-top:6px;line-height:1.5;">'+
+    '<b>Folga</b> = descanso obrigatório: garante que ninguém trabalhe o 7º dia seguido (é o que a Sugestão de escala gera).<br>'+
+    '<b>Folga compensatória</b> = desconta as horas do banco de horas (ex.: sábado + domingo de força tarefa).<br>'+
+    'As duas interrompem a sequência de dias trabalhados. Se caírem no <b>mesmo dia</b>, é um dia só de descanso — para ter os dois, lance em dias diferentes.</div></details>';
+  return h + '</div>';
+}
+window.__ir7dia = function(){
+  state.gestaoSubView = 'pessoas'; state.pessoasSubView = 'folgas';
+  setTab('gestao');
+};
+
 function sfGerarPlano(ini, semanas, cidadeFiltro){
   var n = semanas*7, dias = [], i;
   for(i=0;i<n;i++) dias.push(isoAddDias(ini,i));
-  var ft = sfFtMapa(ini, n);
+  var ft = sfFtMapa(ini, n), rost = sfFtRoster(ini, n);
   var ativos = (state.colaboradores||[]).filter(function(c){ return (c.status||'Ativo')==='Ativo' && c.cidade && (!cidadeFiltro || c.cidade===cidadeFiltro); });
   var porCidade = {}; ativos.forEach(function(c){ (porCidade[c.cidade] = porCidade[c.cidade]||[]).push(c); });
   var plano = {ini:ini, semanas:semanas, dias:dias, cidades:{}, pessoas:[], avisos:[]};
@@ -5005,12 +5134,7 @@ function sfGerarPlano(ini, semanas, cidadeFiltro){
     var carga = dias.map(function(){ return 0; });      /* quantos já estão fora naquele dia */
     var infos = pessoas.map(function(c){
       var ftc = ft[c.nome] || {};
-      var base = dias.map(function(d){
-        var a = sfAusenciaNoDia(c.id, d);
-        if(a) return (a.tipo==='Folga'||a.tipo==='Folga compensatória') ? 'Fe' : 'A';
-        if(!sfAbre(cfg.modo,d)) return ftc[d] ? 'FT' : 'X';
-        return ftc[d] ? 'FT' : 'T';
-      });
+      var base = dias.map(function(d){ return sfCelula(c, cfg, ftc, rost, d); });
       /* histórico: dias seguidos trabalhados antes do início (até 7 dias olhados) */
       var s0 = 0, desconhecido = true, k;
       var manual = state.sfS0 && state.sfS0[c.id];
@@ -5018,7 +5142,7 @@ function sfGerarPlano(ini, semanas, cidadeFiltro){
       else {
         for(k=1;k<=7;k++){
           var dd = isoAddDias(ini,-k);
-          var rest = !!sfAusenciaNoDia(c.id, dd) || (!sfAbre(cfg.modo, dd) && !ftc[dd]);
+          var cl = sfCelula(c, cfg, ftc, rost, dd), rest = (cl==='X'||cl==='Fe'||cl==='A');
           if(rest){ desconhecido = false; break; }
           s0++;
         }
@@ -5062,6 +5186,7 @@ function sfGerarPlano(ini, semanas, cidadeFiltro){
     var semCobertura = [];
     dias.forEach(function(d,ix){
       if(!abre[ix]) return;
+      if(cfg.modo==='todos' && (sfDow(d)===0||sfDow(d)===6) && rost[cidade] && rost[cidade][d]) return;   /* fim de semana: vale a lista da força tarefa */
       var trabalhando = infos.filter(function(inf){ var c = inf.cells[ix]; return c==='T'||c==='FT'; }).length;
       if(trabalhando < cfg.minCover) semCobertura.push({i:ix, n:trabalhando});
     });
@@ -5098,6 +5223,7 @@ function renderSugFolgasHtml(){
   if(!cidades.length){
     return h + '<div style="background:#FFF3CD;border:1px solid #FFD700;border-radius:10px;padding:14px;font-size:13px;color:#856404;">Cadastre colaboradores ativos (com cidade-base) na sub-aba <b>👥 Colaboradores</b> para gerar a escala.</div>';
   }
+  h += renderControle7Html();
   /* 1. funcionamento das cidades */
   h += '<details id="sf-cfg" style="background:#f8f8f8;border:1px solid var(--line);border-radius:10px;margin-bottom:12px;"'+(cidades.some(function(c){return !sfCfgCidade(c,cidadesAtivas[c]).configurada;})?' open':'')+'>'+
     '<summary style="cursor:pointer;padding:10px 14px;font-weight:700;font-size:13px;">⚙️ 1) Como cada cidade funciona <span style="font-weight:400;color:var(--ink-soft);">(confira antes de gerar)</span></summary><div style="padding:10px 14px;">'+
@@ -5127,7 +5253,7 @@ function renderSugFolgasHtml(){
   h += '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px;">'+
     (estouros.length ? '<span class="pill red" id="sf-status">⚠️ '+estouros.length+' colaborador(es) acima de 6 dias seguidos</span>' : '<span class="pill green" id="sf-status">✅ Ninguém passa de 6 dias seguidos</span>')+
     '<span class="pill gray">'+nFolgas+' folga(s) a lançar</span><span style="flex:1"></span>'+
-    '<button class="btn btn-ghost" onclick="window.__sfCSV()">⬇️ Exportar CSV</button>'+
+    '<button class="btn btn-ghost" onclick="window.__sfCSV()">⬇️ Exportar Excel (XLSX)</button>'+
     '<button class="btn btn-primary" id="sf-aplicar" onclick="window.__sfAplicar()"'+(nFolgas?'':' disabled')+'>✅ 3) Aplicar '+nFolgas+' folga(s)</button></div>';
   if(pl.avisos.length){
     h += '<div style="margin-bottom:10px;">'+pl.avisos.map(function(a){
@@ -5229,7 +5355,7 @@ window.__sfCSV = function(){
   pl.pessoas.forEach(function(p){
     rows.push([p.cidade, p.c.nome, p.c.funcao||''].concat(p.cells.map(function(c){ return c==='T'?'Trabalha':c==='F'?'FOLGA (sugerida)':c==='Fe'?'Folga (lançada)':c==='A'?'Ausência':c==='X'?'Fechado':c==='FT'?'Força tarefa':c; })).concat([sfSeqMax(p.cells,p.s0), p.cells.filter(function(c){return c==='F';}).length]));
   });
-  downloadCSV(rows, 'escala-folgas-'+pl.ini+'.csv');
+  downloadPlanilha(rows, 'escala-folgas-'+pl.ini+'.xlsx', {aba:'Escala de folgas'});
 };
 
 function renderPlanejamentoTab(){
@@ -5317,7 +5443,7 @@ function renderPlanejamentoTab(){
   /* --- cabeçalho da seção diária --- */
   html += '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:14px;">'+
     '<div class="section-title" style="margin:0;">📊 Lançamento diário de exames</div>'+
-    '<button class="btn btn-amber" onclick="window.__exportarDiarios()">⬇ Exportar CSV diários</button>'+
+    '<button class="btn btn-amber" onclick="window.__exportarDiarios()">⬇ Exportar diários (XLSX)</button>'+
   '</div>';
 
   /* --- formulário de lançamento --- */
@@ -5934,7 +6060,7 @@ window.__exportarDiarios = function(){
     var taxa = d.agendados>0 ? Math.round(d.realizados/d.agendados*100) : 0;
     rows.push([dataParaDisplay(d.dataISO),d.cidade,poloNomeDe(d.cidade),catLabel(d.categoria),d.agendados,d.realizados,taxa+'%',d.registradoPor,d.registradoEm]);
   });
-  downloadCSV(rows, 'diarios_'+mes+'.csv');
+  downloadPlanilha(rows, 'diarios_'+mes+'.xlsx', {aba:'Lançamentos'});
 };
 
 /* ── helpers: meta e dias por mês ── */
@@ -5986,7 +6112,7 @@ window.__exportarPlanejamento = function(){
     var pct = r.metaMensal>0 ? Math.round(real/r.metaMensal*100) : 0;
     rows.push([r.cidade,r.poloNome,r.responsavel,r.papel,r.metaMensal,r.diasPrevistos,diasComLancamento(r.cidade),real,pct+'%',r.status,r.observacoes]);
   });
-  downloadCSV(rows, 'planejamento.csv');
+  downloadPlanilha(rows, 'planejamento.xlsx', {aba:'Planejamento'});
 };
 
 /* ===================================================================
@@ -8387,7 +8513,8 @@ function renderCheckinTab(){
             if(e.cidade !== item.cidade) return;
             var catsCDE = e.categorias.filter(function(c){ return c==='C'||c==='D'||c==='E'; });
             catsCDE.forEach(function(cat){
-              if(e.datasExatas && datasExatasInclui(e, cat, hoje)){
+              /* só a categoria agendada para a data em exibição (e não a de hoje) */
+              if(e.datasExatas && item.cats.indexOf(cat)>-1 && datasExatasInclui(e, cat, dataSel)){
                 var cd = e.veiculosCDE && e.veiculosCDE[cat];
                 var nomeVeic = '';
                 if(cd && cd.veiculoId){
@@ -8685,7 +8812,7 @@ function renderRelatorioTab(){
   /* ---- HTML ---- */
   var html = '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:14px;">'+
     '<div class="section-title" style="margin:0;">📊 Relatório operacional</div>'+
-    '<button class="btn btn-amber" onclick="window.__exportarRelatorio()">⬇ Exportar CSV</button>'+
+    '<button class="btn btn-amber" onclick="window.__exportarRelatorio()">⬇ Exportar Excel (XLSX)</button>'+
   '</div>';
 
   html += '<div style="display:flex;align-items:center;gap:12px;margin-bottom:18px;flex-wrap:wrap;">'+
@@ -9050,7 +9177,7 @@ function renderRelatorioTab(){
   html += '<label style="font-size:12px;font-weight:600;">De<input type="date" id="m-ini" value="'+esc(mIni)+'" style="border:1px solid var(--teal);border-radius:6px;padding:3px 7px;font-size:12px;margin-left:4px;"></label>';
   html += '<label style="font-size:12px;font-weight:600;">Até<input type="date" id="m-fim" value="'+esc(mFim)+'" style="border:1px solid var(--teal);border-radius:6px;padding:3px 7px;font-size:12px;margin-left:4px;"></label>';
   html += '<button class="btn" id="btn-mf" style="font-size:11.5px;padding:4px 10px;background:var(--teal);color:#fff;border:none;border-radius:7px;">🔍 Filtrar</button>';
-  html += '<button class="btn btn-ghost" id="btn-mcsv" style="font-size:11.5px;padding:4px 10px;">⬇ CSV</button>';
+  html += '<button class="btn btn-ghost" id="btn-mcsv" style="font-size:11.5px;padding:4px 10px;">⬇ Excel</button>';
   html += '</div></div>';
   html += '<div class="rel-body" style="padding:0;">';
 
@@ -9102,21 +9229,18 @@ document.getElementById('tabContent').innerHTML = html;
     var dExp = (state.diarios||[]).filter(function(d){return d.dataISO>=ini2&&d.dataISO<=fim2;});
     var cExp = TODAS_CIDADES.filter(function(c){return dExp.some(function(d){return d.cidade===c;});});
     var catExp = ['A','B','C','D','E','X'];
-    var lines = [['Categoria'].concat(cExp).concat(['TOTAL']).join(',')];
+    var linhasM = [['Categoria'].concat(cExp).concat(['TOTAL'])];
     catExp.forEach(function(k){
       var vs = cExp.map(function(c){return dExp.filter(function(d){return d.cidade===c&&d.categoria===k;}).reduce(function(s,d){return s+d.realizados;},0);});
       var t = vs.reduce(function(a,b){return a+b;},0);
       if(!t) return;
-      lines.push([catLabel(k)].concat(vs).concat([t]).join(','));
+      linhasM.push([catLabel(k)].concat(vs).concat([t]));
     });
     var tots = cExp.map(function(c){return dExp.filter(function(d){return d.cidade===c;}).reduce(function(s,d){return s+d.realizados;},0);});
-    lines.push(['TOTAL'].concat(tots).concat([tots.reduce(function(a,b){return a+b;},0)]).join(','));
-    lines.unshift('Periodo:'+ini2+' a '+fim2);
-    var blob = new Blob(['\uFEFF'+lines.join('\n')],{type:'text/csv;charset=utf-8;'});
-    var a = document.createElement('a'); a.href=URL.createObjectURL(blob);
-    a.download='matriz-'+ini2+'-'+fim2+'.csv';
-    document.body.appendChild(a); a.click(); document.body.removeChild(a);
-    showToast('✅ CSV exportado!');
+    linhasM.push(['TOTAL'].concat(tots).concat([tots.reduce(function(a,b){return a+b;},0)]));
+    linhasM.unshift(['Período: '+dataParaDisplay(ini2)+' a '+dataParaDisplay(fim2)]);
+    downloadPlanilha(linhasM, 'matriz-'+ini2+'-'+fim2+'.xlsx', {aba:'Matriz', negrito:[0,1,linhasM.length-1], filtro:false, congelar:false});
+    showToast('✅ Planilha exportada!');
   });
   var inputMes = document.getElementById('input-rel-mes');
   if(inputMes) inputMes.addEventListener('change', function(){ if(this.value){ state.relMes = this.value; renderRelatorioTab(); } });
@@ -9295,26 +9419,98 @@ window.__exportarRelatorio = function(){
     rows.push([cidade, CIDADE_POLO[cidade].nome, cap.descTurno, cap.veicA, cap.veicB,
       cap.examinadores, cap.diasMes, cap.capDiaria, cap.metaMensal, real, pct+'%']);
   });
-  downloadCSV(rows, 'meta_real_'+mes+'.csv');
+  downloadPlanilha(rows, 'meta_real_'+mes+'.xlsx', {aba:'Meta x Real'});
 };
 
 
-/* ---------------- csv export ---------------- */
-function downloadCSV(rows, filename){
-  var csv = rows.map(function(r){
-    return r.map(function(v){
-      var s = (v===undefined||v===null)?'':String(v);
-      if(s.indexOf(',')>-1 || s.indexOf('"')>-1 || s.indexOf('\n')>-1) s = '"'+s.replace(/"/g,'""')+'"';
-      return s;
-    }).join(',');
-  }).join('\n');
-  var blob = new Blob(['\uFEFF'+csv], {type:'text/csv;charset=utf-8;'});
+/* ---------------- exportação em planilha XLSX (sem biblioteca externa) ---------------- */
+/* Gera um .xlsx válido (zip sem compressão + XML da planilha). Números ficam como número,
+   textos como texto (zeros à esquerda preservados), cabeçalho em negrito, colunas com largura
+   automática, linha de cabeçalho congelada e filtro. opts: {aba, negrito:[linhas], filtro, congelar} */
+var XLSX_CRC = null;
+function xlsxCrc32(b){
+  if(!XLSX_CRC){ XLSX_CRC = []; for(var n=0;n<256;n++){ var c=n; for(var k=0;k<8;k++) c = (c&1) ? (0xEDB88320 ^ (c>>>1)) : (c>>>1); XLSX_CRC[n] = c>>>0; } }
+  var crc = 0xFFFFFFFF;
+  for(var i=0;i<b.length;i++) crc = XLSX_CRC[(crc ^ b[i]) & 0xFF] ^ (crc>>>8);
+  return (crc ^ 0xFFFFFFFF)>>>0;
+}
+function xlsxUtf8(str){
+  var bin = unescape(encodeURIComponent(str)), out = new Uint8Array(bin.length);
+  for(var i=0;i<bin.length;i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+function xlsxZip(arquivos){
+  var partes = [], central = [], offset = 0;
+  function u16(v){ return [v&255,(v>>>8)&255]; }
+  function u32(v){ return [v&255,(v>>>8)&255,(v>>>16)&255,(v>>>24)&255]; }
+  arquivos.forEach(function(f){
+    var nome = xlsxUtf8(f.nome), dados = xlsxUtf8(f.conteudo), crc = xlsxCrc32(dados);
+    var local = [0x50,0x4B,0x03,0x04].concat(u16(20),u16(0x0800),u16(0),u16(0),u16(0x21),u32(crc),u32(dados.length),u32(dados.length),u16(nome.length),u16(0));
+    partes.push(new Uint8Array(local), nome, dados);
+    central.push(new Uint8Array([0x50,0x4B,0x01,0x02].concat(u16(20),u16(20),u16(0x0800),u16(0),u16(0),u16(0x21),u32(crc),u32(dados.length),u32(dados.length),u16(nome.length),u16(0),u16(0),u16(0),u16(0),u32(0),u32(offset))), nome);
+    offset += local.length + nome.length + dados.length;
+  });
+  var tamCentral = 0; central.forEach(function(c){ tamCentral += c.length; });
+  var fim = new Uint8Array([0x50,0x4B,0x05,0x06].concat(u16(0),u16(0),u16(arquivos.length),u16(arquivos.length),u32(tamCentral),u32(offset),u16(0)));
+  return partes.concat(central, [fim]);
+}
+function xlsxCol(i){ var s=''; i++; while(i>0){ var m=(i-1)%26; s=String.fromCharCode(65+m)+s; i=Math.floor((i-1)/26); } return s; }
+function xlsxEsc(v){ return String(v).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g,'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+function gerarXLSX(rows, opts){
+  opts = opts || {};
+  var neg = {}; (opts.negrito || [0]).forEach(function(i){ neg[i] = 1; });
+  var aba = (opts.aba || 'Dados').replace(/[\[\]:*?\/\\]/g,' ').slice(0,31) || 'Dados';
+  var nCols = 0, larg = [];
+  rows.forEach(function(r){ if(r.length>nCols) nCols = r.length; });
+  rows.forEach(function(r){
+    r.forEach(function(v,ci){
+      var t = (v===undefined||v===null) ? '' : String(v);
+      var w = 0; t.split('\n').forEach(function(l){ if(l.length>w) w = l.length; });
+      if(!larg[ci] || w>larg[ci]) larg[ci] = w;
+    });
+  });
+  var xml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">';
+  var temCab = (opts.congelar!==false) && rows.length>1 && neg[0];
+  xml += '<sheetViews><sheetView workbookViewId="0">'+(temCab?'<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>':'')+'</sheetView></sheetViews>';
+  xml += '<sheetFormatPr defaultRowHeight="15"/>';
+  if(nCols){
+    xml += '<cols>';
+    for(var c=0;c<nCols;c++) xml += '<col min="'+(c+1)+'" max="'+(c+1)+'" width="'+Math.max(9, Math.min(60, (larg[c]||0)+3))+'" customWidth="1"/>';
+    xml += '</cols>';
+  }
+  xml += '<sheetData>';
+  rows.forEach(function(r,ri){
+    xml += '<row r="'+(ri+1)+'">';
+    r.forEach(function(v,ci){
+      if(v===undefined || v===null || v==='') return;
+      var ref = xlsxCol(ci)+(ri+1), st = neg[ri] ? ' s="1"' : '';
+      if(typeof v==='number' && isFinite(v)) xml += '<c r="'+ref+'"'+st+'><v>'+v+'</v></c>';
+      else xml += '<c r="'+ref+'" t="inlineStr"'+st+'><is><t xml:space="preserve">'+xlsxEsc(v)+'</t></is></c>';
+    });
+    xml += '</row>';
+  });
+  xml += '</sheetData>';
+  if(opts.filtro!==false && temCab && nCols) xml += '<autoFilter ref="A1:'+xlsxCol(nCols-1)+rows.length+'"/>';
+  xml += '</worksheet>';
+  var ct = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>';
+  var rels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>';
+  var wb = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="'+xlsxEsc(aba)+'" sheetId="1" r:id="rId1"/></sheets></workbook>';
+  var wbRels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>';
+  var estilos = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE6F2F0"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>';
+  return xlsxZip([
+    {nome:'[Content_Types].xml', conteudo:ct}, {nome:'_rels/.rels', conteudo:rels},
+    {nome:'xl/workbook.xml', conteudo:wb}, {nome:'xl/_rels/workbook.xml.rels', conteudo:wbRels},
+    {nome:'xl/styles.xml', conteudo:estilos}, {nome:'xl/worksheets/sheet1.xml', conteudo:xml}
+  ]);
+}
+function downloadPlanilha(rows, filename, opts){
+  var nome = String(filename||'planilha').replace(/\.(csv|xlsx)$/i,'') + '.xlsx';
+  var blob = new Blob(gerarXLSX(rows, opts), {type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
   var a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = filename;
+  a.download = nome;
   document.body.appendChild(a); a.click(); document.body.removeChild(a);
 }
-
 
 
 window.__enviarEmailAlimentacao = async function(wid, eid, cat){
@@ -9786,7 +9982,7 @@ window.__excluirChecklist = async function(id){
 };
 
 window.__exportarFrota = function(){
-  /* Gera CSV no formato FROTA PE: CIDADE | VEÍCULO | N°OP | PLACA | KM | ANO */
+  /* Gera planilha XLSX no formato FROTA PE: CIDADE | VEÍCULO | N°OP | PLACA | KM | ANO */
   var polos = [
     {label:'POLO 1', cidades:['Recife']},
     {label:'POLO 2', cidades:['Vitória','Timbaúba','Surubim','Santa Cruz','Limoeiro','Palmares']},
@@ -9814,10 +10010,10 @@ window.__exportarFrota = function(){
     return {op:'S/N', placa:nome.trim()};
   }
   var nomeFrota = {'Santa Cruz':'Sta Cruz do Capibaribe','Afogados':'Afogados da Ingazeira'};   /* nomes como na planilha Frota PE */
-  var linhas = ['CIDADE;VEÍCULO;N° OP;PLACA;KM;ANO'];
+  var linhas = [['CIDADE','VEÍCULO','N° OP','PLACA','KM','ANO']], negFrota = [0];
   polos.forEach(function(polo){
-    linhas.push(polo.label+';;;;;');
-        linhas.push(';;;;;');
+    negFrota.push(linhas.length); linhas.push([polo.label,'','','','','']);
+    linhas.push([]);
     polo.cidades.forEach(function(cidade){
       var veics = (state.veiculos||[]).filter(function(v){
         return v.ativo!==false && (v.cidade===cidade);
@@ -9834,10 +10030,10 @@ window.__exportarFrota = function(){
         var p = parseNome(v.nome);
         var tipo = catToTipo(v.categoria);
         var stat = v.status==='Indisponível' ? ' (INDISPONÍVEL)' : '';
-        linhas.push((nomeFrota[cidade]||cidade).toUpperCase()+';'+tipo+stat+';'+p.op+';'+p.placa+';;');
+        linhas.push([(nomeFrota[cidade]||cidade).toUpperCase(), tipo+stat, p.op, p.placa, '', '']);
         addedBlank = true;
       });
-      if(addedBlank){ linhas.push(';;;;;'); }
+      if(addedBlank){ linhas.push([]); }
     });
   });
   /* Veículos de cidades não mapeadas */
@@ -9847,20 +10043,15 @@ window.__exportarFrota = function(){
     return v.ativo!==false && cidadesMapeadas.indexOf(v.cidade)<0;
   });
   if(veicsOther.length){
-    linhas.push('OUTRAS;;;;;');
-    linhas.push(';;;;;');
+    negFrota.push(linhas.length); linhas.push(['OUTRAS','','','','','']);
+    linhas.push([]);
     veicsOther.forEach(function(v){
       var p = parseNome(v.nome);
-      linhas.push((v.cidade||'?').toUpperCase()+';'+catToTipo(v.categoria)+';'+p.op+';'+p.placa+';;');
+      linhas.push([(v.cidade||'?').toUpperCase(), catToTipo(v.categoria), p.op, p.placa, '', '']);
     });
   }
-  var csv = '\uFEFF'+linhas.join('\r\n');
-  var blob = new Blob([csv],{type:'text/csv;charset=utf-8;'});
-  var a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = 'Frota_PE_'+hojeLocal()+'.csv';
-  document.body.appendChild(a); a.click(); document.body.removeChild(a);
-  showToast('✅ Frota exportada! Abra no Excel.');
+  downloadPlanilha(linhas, 'Frota_PE_'+hojeLocal()+'.xlsx', {aba:'Frota PE', negrito:negFrota, filtro:false});
+  showToast('✅ Frota exportada em planilha (XLSX)!');
 };
 
 /* abrir checklist ao clicar na linha (delegado — funciona após qualquer re-render) */
