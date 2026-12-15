@@ -421,8 +421,8 @@ function folgasDoDia(iso){
     Object.keys(cidades).forEach(function(cid){
       var cfg=ESCALA_CFG[cid]||{}; if(cfg.modo!=='todos') return;
       var lista=(ESCALA[mes]||{})[iso+'_c_'+cid];
-      if(!Array.isArray(lista)||!lista.length){ semLista.push(cid); return; }
-      var nomes=lista.map(semAcento);
+      var nomes=[];
+      if(!Array.isArray(lista)||!lista.length){ semLista.push(cid); } else nomes=lista.map(semAcento);
       COLABS.forEach(function(c){ if(ativo(c)&&c.cidade===cid&&!ja[c.id]&&nomes.indexOf(semAcento(c.nome))<0) fds.push(c); });
     });
   }
@@ -453,11 +453,13 @@ function htmlFolgas(){
         }).join('')+'</div>';
     });
   }
+  var slVis=r.semLista.filter(function(x){ return !folgaCidade||x===folgaCidade; });
   if(fds.length){
-    h+='<div class="sh">📋 Não escalados na força-tarefa ('+fds.length+')</div><div class="card"><div style="font-size:12px;color:var(--ink-soft);margin-bottom:6px">Cidade que abre todos os dias: quem não está na lista da força-tarefa deste dia está de folga.</div>'+
+    h+='<div class="sh">📋 '+(slVis.length?'Sem lista da força-tarefa — de folga':'Não escalados na força-tarefa')+' ('+fds.length+')</div><div class="card"><div style="font-size:12px;color:var(--ink-soft);margin-bottom:6px">Cidade que abre todos os dias: no fim de semana trabalha só quem está na lista da força-tarefa; quem não está está de folga.</div>'+
       fds.sort(function(a,b){return ptSort(a.nome,b.nome);}).map(function(c){ return '<div style="padding:5px 0;border-top:1px solid var(--line);font-size:13.5px"><b>'+e(c.nome)+'</b> <span style="font-size:11.5px;color:var(--ink-soft)">'+e(c.cidade)+'</span></div>'; }).join('')+'</div>';
-  } else if(r.semLista.length&&(!folgaCidade||r.semLista.indexOf(folgaCidade)>-1)){
-    h+='<div class="banner">ℹ️ Fim de semana sem lista da força-tarefa lançada ('+r.semLista.map(e).join(', ')+'). Sem a lista não dá para saber quem está de folga.</div>';
+  }
+  if(slVis.length){
+    h+='<div class="banner">ℹ️ Nenhuma lista da força-tarefa lançada para este dia ('+slVis.map(e).join(', ')+'): pela regra, todos estão de folga. Se alguém vai trabalhar, lance a lista no painel.</div>';
   }
   if(folgaOutras){
     h+='<div class="sh">Outras ausências ('+outras.length+')</div>'+(outras.length?'<div class="card">'+outras.sort(function(a,b){return ptSort(a.c.nome,b.c.nome);}).map(function(x){ return '<div style="padding:5px 0;border-top:1px solid var(--line);font-size:13.5px"><b>'+e(x.c.nome)+'</b> <span class="badge b-amber">'+e(x.tipo)+'</span> <span style="font-size:11.5px;color:var(--ink-soft)">'+e(x.c.cidade||'')+'</span></div>'; }).join('')+'</div>':'<div class="empty" style="padding:14px">Nenhuma.</div>');
