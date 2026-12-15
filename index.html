@@ -531,7 +531,7 @@ var state = {
   filtroDiarioPatio: '',
   metaConfig: {},
   demandas: [],
-  dmLista: [], dmUi: {tipoNovo:'movimentacao', acao:null, filtro:'', aberto:false, carregou:false},
+  dmLista: [], dmUi: {tipoNovo:'movimentacao', acao:null, filtro:'', aberto:false, carregou:false, editId:null, folgaDia:'', folgaCidade:'', folgaOutras:false},
   filtroPrioDemanda: 'Todas',
   checklistsTroca: [],
   metasCateg: {}
@@ -3215,6 +3215,7 @@ function dmCardHtml(d, hoje){
     '<button class="btn btn-ghost" style="padding:5px 10px;font-size:12px;" onclick="window.__dmCobrar(\''+d.id+'\')">📲 Cobrar</button>'+
     '<button class="btn btn-ghost" style="padding:5px 10px;font-size:12px;" onclick="window.__dmAcao(\''+d.id+'\',\'comentar\')">💬 Comentar</button>'+
     '<button class="btn btn-ghost" style="padding:5px 10px;font-size:12px;" onclick="window.__dmAcao(\''+d.id+'\',\'trocar\')">🔁 Trocar responsável</button>'+
+    '<button class="btn btn-ghost" style="padding:5px 10px;font-size:12px;" onclick="window.__dmEditar(\''+d.id+'\')">✏️ Editar</button>'+
     ((state.sessao&&state.sessao.isAdmin)?'<button class="btn btn-ghost" style="padding:5px 10px;font-size:12px;color:var(--red);" onclick="window.__dmExcluir(\''+d.id+'\')">🗑</button>':'')+'</div>';
   var ac = state.dmUi.acao;
   if(ac && ac.id===d.id){
@@ -3233,40 +3234,117 @@ function dmCardHtml(d, hoje){
   }
   return h + '</div>';
 }
+var DM_LOCAIS_TOP = ['Recife','Caruaru','Salgueiro'];
+function dmLocalField(id, label, req, valor){
+  var todos = DM_LOCAIS_TOP.concat(TODAS_CIDADES), fora = !!valor && todos.indexOf(valor)<0;
+  var sel = function(c){ return c===valor?' selected':''; };
+  var resto = TODAS_CIDADES.filter(function(c){ return DM_LOCAIS_TOP.indexOf(c)<0; }).sort(function(a,b){ return a.localeCompare(b,'pt-BR'); });
+  return '<label style="font-size:12px;font-weight:600;">'+label+(req?' *':'')+'<select id="'+id+'" style="display:block;width:100%;margin-top:3px;" onchange="window.__dmAjustaLocal()">'+
+    '<option value="">Selecione…</option><optgroup label="Principais">'+DM_LOCAIS_TOP.map(function(c){ return '<option'+sel(c)+'>'+esc(c)+'</option>'; }).join('')+'</optgroup>'+
+    '<optgroup label="Outras cidades">'+resto.map(function(c){ return '<option'+sel(c)+'>'+esc(c)+'</option>'; }).join('')+'</optgroup>'+
+    '<option value="__outro"'+(fora?' selected':'')+'>✏️ Outro / editar (digitar o local)</option></select>'+
+    '<input id="'+id+'-txt" placeholder="Digite o local" value="'+esc(fora?valor:'')+'" style="display:'+(fora?'block':'none')+';width:100%;margin-top:4px;"></label>';
+}
+function dmGetLocal(id){ var s2=document.getElementById(id); if(!s2) return ''; if(s2.value==='__outro'){ var t=document.getElementById(id+'-txt'); return t?String(t.value||'').trim():''; } return String(s2.value||'').trim(); }
+window.__dmAjustaLocal = function(){
+  ['dm-orig','dm-dest','dm-cid','dm-resp'].forEach(function(id){ var s2=document.getElementById(id), t=document.getElementById(id+'-txt'); if(s2&&t) t.style.display=(s2.value==='__outro')?'block':'none'; });
+};
 function dmFormHtml(){
-  var tipo = state.dmUi.tipoNovo, hoje = hojeLocal();
-  var cidades = TODAS_CIDADES.slice().sort(function(a,b){ return a.localeCompare(b,'pt-BR'); });
-  var optC = '<option value="">Selecione…</option>'+cidades.map(function(c){ return '<option>'+esc(c)+'</option>'; }).join('');
+  var ed = state.dmUi.editId ? (state.dmLista||[]).filter(function(d){ return d.id===state.dmUi.editId; })[0] : null;
+  var X = function(k){ return ed && ed[k]!=null ? ed[k] : ''; };
+  var tipo = ed ? ed.tipo : state.dmUi.tipoNovo, hoje = hojeLocal();
   var inp = 'style="display:block;width:100%;margin-top:3px;"';
-  var h = '<div class="card" style="margin-bottom:14px;"><div class="section-title" style="margin-bottom:8px;">➕ Nova demanda</div>'+
-    '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">'+Object.keys(DM_TIPOS).map(function(k){
-      return '<button class="btn '+(tipo===k?'btn-primary':'btn-ghost')+'" style="padding:6px 12px;font-size:12.5px;" onclick="window.__dmTipo(\''+k+'\')">'+DM_TIPOS[k].ic+' '+esc(DM_TIPOS[k].lb)+'</button>'; }).join('')+'</div>'+
-    '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;">';
+  var resps = dmResponsaveis(), respNaLista = !ed || resps.indexOf(ed.responsavel)>-1;
+  var h = '<div class="card" style="margin-bottom:14px;"><div class="section-title" style="margin-bottom:8px;">'+(ed?'✏️ Editando: '+esc(ed.titulo):'➕ Nova demanda')+'</div>';
+  if(!ed) h += '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">'+Object.keys(DM_TIPOS).map(function(k){
+      return '<button class="btn '+(tipo===k?'btn-primary':'btn-ghost')+'" style="padding:6px 12px;font-size:12.5px;" onclick="window.__dmTipo(\''+k+'\')">'+DM_TIPOS[k].ic+' '+esc(DM_TIPOS[k].lb)+'</button>'; }).join('')+'</div>';
+  h += '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;">';
   if(tipo==='movimentacao'){
-    h += '<label style="font-size:12px;font-weight:600;">Veículo *<input id="dm-veic" list="dm-dl-veic" '+inp+'></label>'+
-         '<label style="font-size:12px;font-weight:600;">Origem<select id="dm-orig" '+inp+'>'+optC+'</select></label>'+
-         '<label style="font-size:12px;font-weight:600;">Destino *<select id="dm-dest" '+inp+'>'+optC+'</select></label>';
+    h += '<label style="font-size:12px;font-weight:600;">Veículo *<input id="dm-veic" list="dm-dl-veic" value="'+esc(X('veiculo'))+'" '+inp+'></label>'+
+         dmLocalField('dm-orig','Origem (local)',false,X('origem'))+dmLocalField('dm-dest','Destino (local)',true,X('destino'));
   } else if(tipo==='folga'){
-    h += '<label style="font-size:12px;font-weight:600;">Colaborador *<input id="dm-colab" list="dm-dl-pess" '+inp+'></label>'+
-         '<label style="font-size:12px;font-weight:600;">Data da folga *<input id="dm-dfolga" type="date" value="'+hoje+'" '+inp+'></label>'+
-         '<label style="font-size:12px;font-weight:600;">Tipo<select id="dm-tfolga" '+inp+'>'+DM_TIPOS_FOLGA.map(function(t){ return '<option>'+esc(t)+'</option>'; }).join('')+'</select></label>'+
-         '<label style="font-size:12px;font-weight:600;">Cidade<select id="dm-cid" '+inp+'>'+optC+'</select></label>'+
-         '<label style="font-size:12px;font-weight:600;">Quem cobre<input id="dm-cob" list="dm-dl-pess" '+inp+'></label>';
+    h += '<label style="font-size:12px;font-weight:600;">Colaborador *<input id="dm-colab" list="dm-dl-pess" value="'+esc(X('colaborador'))+'" '+inp+'></label>'+
+         '<label style="font-size:12px;font-weight:600;">Data da folga *<input id="dm-dfolga" type="date" value="'+esc(X('dataFolga')||hoje)+'" '+inp+'></label>'+
+         '<label style="font-size:12px;font-weight:600;">Tipo<select id="dm-tfolga" '+inp+'>'+DM_TIPOS_FOLGA.map(function(t){ return '<option'+(t===X('tipoFolga')?' selected':'')+'>'+esc(t)+'</option>'; }).join('')+'</select></label>'+
+         dmLocalField('dm-cid','Local / cidade',false,X('cidade'))+
+         '<label style="font-size:12px;font-weight:600;">Quem cobre<input id="dm-cob" list="dm-dl-pess" value="'+esc(X('cobertura'))+'" '+inp+'></label>';
   } else {
-    h += '<label style="font-size:12px;font-weight:600;">Veículo *<input id="dm-veic" list="dm-dl-veic" '+inp+'></label>'+
-         '<label style="font-size:12px;font-weight:600;">Problema / serviço *<input id="dm-prob" '+inp+'></label>'+
-         '<label style="font-size:12px;font-weight:600;">Cidade<select id="dm-cid" '+inp+'>'+optC+'</select></label>';
+    h += '<label style="font-size:12px;font-weight:600;">Veículo *<input id="dm-veic" list="dm-dl-veic" value="'+esc(X('veiculo'))+'" '+inp+'></label>'+
+         '<label style="font-size:12px;font-weight:600;">Problema / serviço *<input id="dm-prob" value="'+esc(X('problema'))+'" '+inp+'></label>'+
+         dmLocalField('dm-cid','Local',false,X('cidade'));
   }
-  h += '<label style="font-size:12px;font-weight:600;">👤 Responsável *<select id="dm-resp" '+inp+'><option value="">Selecione…</option>'+dmResponsaveis().map(function(n){ return '<option>'+esc(n)+'</option>'; }).join('')+'<option value="__outro">✍️ Outro (digitar)</option></select>'+
-       '<input id="dm-resp-txt" placeholder="Nome do responsável" style="display:none;width:100%;margin-top:4px;"></label>'+
-       '<label style="font-size:12px;font-weight:600;">Prioridade<select id="dm-prio" '+inp+'><option'+(tipo==='manutencao'?'':' selected')+'>Normal</option><option'+(tipo==='manutencao'?' selected':'')+'>Alta</option><option>Urgente</option></select></label>'+
-       '<label style="font-size:12px;font-weight:600;">Prazo<input id="dm-prazo" type="date" value="'+hoje+'" '+inp+'></label></div>'+
-       '<label style="font-size:12px;font-weight:600;display:block;margin-top:10px;">Detalhes<textarea id="dm-det" style="display:block;width:100%;min-height:52px;margin-top:3px;"></textarea></label>'+
-       '<div style="margin-top:10px;"><button class="btn btn-primary" onclick="window.__dmSalvarNova()">📌 Abrir demanda</button> <button class="btn btn-ghost" onclick="window.__dmToggleForm()">Fechar</button></div>'+
+  var pr = ed ? ed.prioridade : (tipo==='manutencao'?'Alta':'Normal');
+  h += '<label style="font-size:12px;font-weight:600;">👤 Responsável *<select id="dm-resp" '+inp+' onchange="window.__dmAjustaLocal()"><option value="">Selecione…</option>'+resps.map(function(n){ return '<option'+(ed&&n===ed.responsavel?' selected':'')+'>'+esc(n)+'</option>'; }).join('')+'<option value="__outro"'+(!respNaLista?' selected':'')+'>✍️ Outro (digitar)</option></select>'+
+       '<input id="dm-resp-txt" placeholder="Nome do responsável" value="'+esc(!respNaLista?ed.responsavel:'')+'" style="display:'+(!respNaLista?'block':'none')+';width:100%;margin-top:4px;"></label>'+
+       '<label style="font-size:12px;font-weight:600;">Prioridade<select id="dm-prio" '+inp+'>'+['Normal','Alta','Urgente'].map(function(x){ return '<option'+(x===pr?' selected':'')+'>'+x+'</option>'; }).join('')+'</select></label>'+
+       '<label style="font-size:12px;font-weight:600;">Prazo<input id="dm-prazo" type="date" value="'+esc(X('prazo')||hoje)+'" '+inp+'></label></div>'+
+       '<label style="font-size:12px;font-weight:600;display:block;margin-top:10px;">Detalhes<textarea id="dm-det" style="display:block;width:100%;min-height:52px;margin-top:3px;">'+esc(X('detalhes'))+'</textarea></label>'+
+       '<div style="margin-top:10px;"><button class="btn btn-primary" onclick="window.__dmSalvarNova()">'+(ed?'💾 Salvar alterações':'📌 Abrir demanda')+'</button> <button class="btn btn-ghost" onclick="window.__dmToggleForm()">'+(ed?'Cancelar':'Fechar')+'</button></div>'+
        '<datalist id="dm-dl-veic">'+(state.veiculos||[]).filter(function(v){return v.ativo!==false;}).map(function(v){ return '<option value="'+esc(v.nome)+'">'; }).join('')+'</datalist>'+
-       '<datalist id="dm-dl-pess">'+dmResponsaveis().map(function(n){ return '<option value="'+esc(n)+'">'; }).join('')+'</datalist></div>';
+       '<datalist id="dm-dl-pess">'+resps.map(function(n){ return '<option value="'+esc(n)+'">'; }).join('')+'</datalist></div>';
   return h;
 }
+/* ---- quem está de folga no dia ---- */
+var DM_DIAS_SEM = ['domingo','segunda-feira','terça-feira','quarta-feira','quinta-feira','sexta-feira','sábado'];
+var DM_FOLGA_TIPOS = ['Folga','Folga compensatória'];
+function dmAtivo(c){ return c.status!=='Inativo' && c.status!=='Desligado'; }
+function dmFolgasDoDia(iso){
+  var porId = {}; (state.colaboradores||[]).forEach(function(c){ porId[c.id]=c; });
+  var folgas = {}, outras = [], ja = {};
+  (state.ausencias||[]).forEach(function(a){
+    if(!(a.inicio<=iso && (a.fim||a.inicio)>=iso)) return;
+    var c = porId[a.colaboradorId]; if(!c || !dmAtivo(c)) return;
+    if(DM_FOLGA_TIPOS.indexOf(a.tipo)>-1){ (folgas[c.id] = folgas[c.id] || {c:c, tipos:[]}).tipos.push(a.tipo); ja[c.id]=1; }
+    else { outras.push({c:c, tipo:a.tipo}); ja[c.id]=1; }
+  });
+  var dow = sfDow(iso), fds = [], semLista = [];
+  if(dow===0 || dow===6){
+    var mes = dataParaMes(iso), cids = {};
+    (state.colaboradores||[]).forEach(function(c){ if(dmAtivo(c) && c.cidade) cids[c.cidade]=1; });
+    Object.keys(cids).forEach(function(cid){
+      var cfg = ((state.metaConfig||{}).escalaCidade||{})[cid] || {}; if(cfg.modo!=='todos') return;
+      var lista = ((state.gestaoEscala||{})[mes]||{})[iso+'_c_'+cid];
+      if(!Array.isArray(lista) || !lista.length){ semLista.push(cid); return; }
+      var nomes = lista.map(nomeSemAcento);
+      (state.colaboradores||[]).forEach(function(c){ if(dmAtivo(c) && c.cidade===cid && !ja[c.id] && nomes.indexOf(nomeSemAcento(c.nome))<0) fds.push(c); });
+    });
+  }
+  return {folgas:Object.keys(folgas).map(function(k){ return folgas[k]; }), fds:fds, outras:outras, semLista:semLista, dow:dow};
+}
+function dmFolgasHtml(){
+  var u = state.dmUi, iso = u.folgaDia || hojeLocal(), r = dmFolgasDoDia(iso);
+  var okC = function(c){ return !u.folgaCidade || c.cidade===u.folgaCidade; };
+  var srt = function(a,b){ return a.localeCompare(b,'pt-BR'); };
+  var cids = (state.colaboradores||[]).filter(dmAtivo).map(function(c){ return c.cidade; }).filter(function(x,i,a){ return x && a.indexOf(x)===i; }).sort(srt);
+  var folgas = r.folgas.filter(function(x){ return okC(x.c); }), fds = r.fds.filter(okC), outras = r.outras.filter(function(x){ return okC(x.c); });
+  var h = '<div class="card" style="margin-bottom:14px;"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;"><div class="section-title" style="margin:0;">🏖️ Quem está de folga — '+DM_DIAS_SEM[r.dow]+', '+dataParaDisplay(iso)+' ('+folgas.length+')</div>'+
+    '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;"><button class="btn btn-ghost" onclick="window.__dmFolgaNav(-1)">◀</button><input type="date" id="dm-fdia" value="'+esc(iso)+'" onchange="window.__dmFolgaSet(this.value)"><button class="btn btn-ghost" onclick="window.__dmFolgaNav(1)">▶</button><button class="btn btn-ghost" onclick="window.__dmFolgaSet(\''+hojeLocal()+'\')">Hoje</button>'+
+    '<select id="dm-fcid" onchange="window.__dmFolgaCid(this.value)"><option value="">Todas as cidades</option>'+cids.map(function(c){ return '<option'+(c===u.folgaCidade?' selected':'')+'>'+esc(c)+'</option>'; }).join('')+'</select>'+
+    '<label style="font-size:12px;"><input type="checkbox" '+(u.folgaOutras?'checked':'')+' onchange="window.__dmFolgaOut(this.checked)"> incluir férias/atestados</label></div></div>';
+  if(!folgas.length) h += '<div style="font-size:12.5px;color:var(--ink-soft);">Nenhuma folga lançada para este dia'+(u.folgaCidade?' em '+esc(u.folgaCidade):'')+'.</div>';
+  else {
+    var por = {}; folgas.forEach(function(x){ (por[x.c.cidade||'Sem cidade'] = por[x.c.cidade||'Sem cidade'] || []).push(x); });
+    Object.keys(por).sort(srt).forEach(function(cid){
+      h += '<div style="font-weight:700;font-size:12.5px;margin:8px 0 3px;">📍 '+esc(cid)+' <span class="pill gray">'+por[cid].length+'</span></div>'+
+        por[cid].sort(function(a,b){ return srt(a.c.nome,b.c.nome); }).map(function(x){
+          var tipos = x.tipos.filter(function(t,i,a){ return a.indexOf(t)===i; });
+          return '<div style="padding:4px 0;border-top:1px solid var(--line);font-size:13px;"><b>'+esc(x.c.nome)+'</b> '+(x.c.funcao?'<span style="font-size:11.5px;color:var(--ink-soft);">'+esc(x.c.funcao)+'</span> ':'')+
+            tipos.map(function(t){ return '<span class="pill '+(t==='Folga'?'green':'teal')+'">'+(t==='Folga'?'Folga (descanso)':'Compensatória (banco de horas)')+'</span>'; }).join(' ')+'</div>';
+        }).join('');
+    });
+  }
+  if(fds.length) h += '<div style="font-weight:700;font-size:12.5px;margin:12px 0 3px;">📋 Não escalados na força-tarefa ('+fds.length+')</div><div style="font-size:11.5px;color:var(--ink-soft);margin-bottom:3px;">Cidade que abre todos os dias: quem não está na lista da força-tarefa deste dia está de folga.</div>'+
+    fds.sort(function(a,b){ return srt(a.nome,b.nome); }).map(function(c){ return '<div style="padding:4px 0;border-top:1px solid var(--line);font-size:13px;"><b>'+esc(c.nome)+'</b> <span style="font-size:11.5px;color:var(--ink-soft);">'+esc(c.cidade)+'</span></div>'; }).join('');
+  else if(r.semLista.length && (!u.folgaCidade || r.semLista.indexOf(u.folgaCidade)>-1)) h += '<div style="margin-top:10px;font-size:12px;color:var(--amber-dk);">ℹ️ Fim de semana sem lista da força-tarefa lançada ('+r.semLista.map(esc).join(', ')+'). Sem a lista não dá para saber quem está de folga.</div>';
+  if(u.folgaOutras) h += '<div style="font-weight:700;font-size:12.5px;margin:12px 0 3px;">Outras ausências ('+outras.length+')</div>'+
+    (outras.length ? outras.sort(function(a,b){ return srt(a.c.nome,b.c.nome); }).map(function(x){ return '<div style="padding:4px 0;border-top:1px solid var(--line);font-size:13px;"><b>'+esc(x.c.nome)+'</b> <span class="pill amber">'+esc(x.tipo)+'</span> <span style="font-size:11.5px;color:var(--ink-soft);">'+esc(x.c.cidade||'')+'</span></div>'; }).join('') : '<div style="font-size:12px;color:var(--ink-soft);">Nenhuma.</div>');
+  return h + '</div>';
+}
+window.__dmFolgaSet = function(iso){ if(!iso) return; state.dmUi.folgaDia = iso; renderDemandasTab(); };
+window.__dmFolgaNav = function(n){ window.__dmFolgaSet(isoAddDias(state.dmUi.folgaDia || hojeLocal(), n)); };
+window.__dmFolgaCid = function(c){ state.dmUi.folgaCidade = c; renderDemandasTab(); };
+window.__dmFolgaOut = function(b){ state.dmUi.folgaOutras = !!b; renderDemandasTab(); };
+window.__dmEditar = function(id){ state.dmUi.editId = id; state.dmUi.aberto = true; state.dmUi.acao = null; var d=(state.dmLista||[]).filter(function(x){ return x.id===id; })[0]; if(d) state.dmUi.tipoNovo = d.tipo; renderDemandasTab(); var f=document.getElementById('dm-resp'); if(f&&f.scrollIntoView) f.scrollIntoView({block:'center'}); };
 function renderDemandasTab(){
   var el = document.getElementById('tabContent'); if(!el) return;
   var hoje = hojeLocal(), abertas = dmAbertas(), atr = dmAtrasadas(), doDia = dmDoDia();
@@ -3284,6 +3362,7 @@ function renderDemandasTab(){
     '<div class="kpi-tatic '+(doDia.length?'amarelo':'verde')+'"><div class="num">'+doDia.length+'</div><div class="lbl">Prazo hoje</div></div>'+
     '<div class="kpi-tatic"><div class="num">'+abertas.length+'</div><div class="lbl">Abertas no total</div></div>'+
     '<div class="kpi-tatic verde"><div class="num">'+resolvHoje+'</div><div class="lbl">Resolvidas hoje</div></div></div>';
+  h += dmFolgasHtml();
   if(state.dmUi.aberto) h += dmFormHtml();
   /* cobrança do dia seguinte */
   h += '<div class="card" style="margin-bottom:14px;border:1px solid '+(atr.length?'#FFBBBB':'var(--line)')+';"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px;"><div class="section-title" style="margin:0;">⚠️ Cobrança — não resolvidas de dias anteriores ('+atr.length+')</div>'+
@@ -3311,8 +3390,6 @@ function renderDemandasTab(){
       return '<div style="border-bottom:1px solid var(--line);padding:6px 0;font-size:12.5px;"><b>'+t.ic+' '+esc(d.titulo)+'</b> <span class="pill green">Resolvida</span><div style="color:var(--ink-soft);font-size:11.5px;">👤 '+esc(d.responsavel)+' · resolvida por '+esc(d.resolvidoPor||'—')+' em '+dmFmtDH(d.resolvidoEm)+'<br>🛠 '+esc(d.solucao||'—')+'</div>'+
         '<button class="btn btn-ghost" style="padding:3px 9px;font-size:11.5px;margin-top:3px;" onclick="window.__dmStatus(\''+d.id+'\',\'Aberta\')">↩ Reabrir</button></div>'; }).join('') : '<div style="font-size:12px;color:var(--ink-soft);">Nada resolvido ainda.</div>')+'</div></details>';
   el.innerHTML = h;
-  var sel = document.getElementById('dm-resp');
-  if(sel) sel.addEventListener('change', function(){ var t=document.getElementById('dm-resp-txt'); if(t) t.style.display = (sel.value==='__outro')?'block':'none'; });
   var df = document.getElementById('dm-dfolga'), pz = document.getElementById('dm-prazo');
   if(df && pz) df.addEventListener('change', function(){ pz.value = df.value; });
 }
@@ -3322,8 +3399,8 @@ window.__dmRecarregar = async function(){
   else showToast('⚠️ Sem conexão com o banco.');
   if(state.activeTab==='demandas') renderDemandasTab();
 };
-window.__dmToggleForm = function(){ state.dmUi.aberto = !state.dmUi.aberto; renderDemandasTab(); };
-window.__dmTipo = function(t){ state.dmUi.tipoNovo = t; renderDemandasTab(); };
+window.__dmToggleForm = function(){ state.dmUi.aberto = !state.dmUi.aberto; state.dmUi.editId = null; renderDemandasTab(); };
+window.__dmTipo = function(t){ if(state.dmUi.editId) return; state.dmUi.tipoNovo = t; renderDemandasTab(); };
 window.__dmAcao = function(id, kind){ state.dmUi.acao = id ? {id:id, kind:kind} : null; renderDemandasTab(); };
 window.__dmCopiar = function(oque){
   var txt = oque==='link' ? dmLinkPublico() : dmResumoTexto(dmAtrasadas());
@@ -3364,27 +3441,39 @@ window.__dmExcluir = async function(id){
   var ok = await dmMutar(function(l){ var i=l.findIndex(function(x){ return x.id===id; }); if(i>-1) l.splice(i,1); });
   if(ok){ showToast('🗑 Demanda excluída.'); renderDemandasTab(); }
 };
+var DM_CAMPOS_EDIT = [['responsavel','responsável'],['prioridade','prioridade'],['prazo','prazo'],['cidade','local'],['origem','origem'],['destino','destino'],['veiculo','veículo'],['problema','problema'],['colaborador','colaborador'],['dataFolga','data da folga'],['tipoFolga','tipo da folga'],['cobertura','cobertura'],['detalhes','detalhes']];
 window.__dmSalvarNova = async function(){
   var g = function(id){ var x=document.getElementById(id); return x ? String(x.value||'').trim() : ''; };
-  var tipo = state.dmUi.tipoNovo, resp = g('dm-resp'); if(resp==='__outro') resp = g('dm-resp-txt');
+  var edId = state.dmUi.editId, ed = edId ? (state.dmLista||[]).filter(function(x){ return x.id===edId; })[0] : null;
+  if(edId && !ed){ showToast('Demanda não encontrada. Atualize a lista.'); return; }
+  var tipo = ed ? ed.tipo : state.dmUi.tipoNovo, resp = g('dm-resp'); if(resp==='__outro') resp = g('dm-resp-txt');
   if(!resp){ showToast('Informe o RESPONSÁVEL pela demanda.'); return; }
   var f = {tipo:tipo};
-  if(tipo==='movimentacao'){ f.veiculo=g('dm-veic'); f.origem=g('dm-orig'); f.destino=g('dm-dest'); f.cidade=f.destino;
+  if(tipo==='movimentacao'){ f.veiculo=g('dm-veic'); f.origem=dmGetLocal('dm-orig'); f.destino=dmGetLocal('dm-dest'); f.cidade=f.destino;
     if(!f.veiculo||!f.destino){ showToast('Informe veículo e destino.'); return; }
     f.titulo='Mover '+f.veiculo+': '+(f.origem||'?')+' → '+f.destino; }
-  else if(tipo==='folga'){ f.colaborador=g('dm-colab'); f.dataFolga=g('dm-dfolga'); f.tipoFolga=g('dm-tfolga'); f.cobertura=g('dm-cob'); f.cidade=g('dm-cid');
+  else if(tipo==='folga'){ f.colaborador=g('dm-colab'); f.dataFolga=g('dm-dfolga'); f.tipoFolga=g('dm-tfolga'); f.cobertura=g('dm-cob'); f.cidade=dmGetLocal('dm-cid');
     if(!f.colaborador||!f.dataFolga){ showToast('Informe colaborador e data da folga.'); return; }
     f.titulo='Folga — '+f.colaborador+' ('+dmFmtData(f.dataFolga).slice(0,5)+')'; }
-  else { f.veiculo=g('dm-veic'); f.problema=g('dm-prob'); f.cidade=g('dm-cid');
+  else { f.veiculo=g('dm-veic'); f.problema=g('dm-prob'); f.cidade=dmGetLocal('dm-cid');
     if(!f.veiculo||!f.problema){ showToast('Informe veículo e problema.'); return; }
     f.titulo='Manutenção — '+f.veiculo+': '+f.problema; }
   var agora = new Date().toISOString();
-  var d = Object.assign({}, f, {
+  var campos = Object.assign({}, f, {detalhes:g('dm-det'), prioridade:g('dm-prio')||'Normal', responsavel:resp, prazo:g('dm-prazo')||hojeLocal()});
+  var ok;
+  if(ed){
+    ok = await dmMutar(function(l){ var d=l.filter(function(x){ return x.id===edId; })[0]; if(!d) return;
+      var mud = []; DM_CAMPOS_EDIT.forEach(function(c){ var a1=d[c[0]]==null?'':String(d[c[0]]), n1=campos[c[0]]==null?'':String(campos[c[0]]); if(a1!==n1) mud.push(c[1]+(c[0]==='detalhes'?'':': '+(a1||'—')+' → '+(n1||'—'))); });
+      Object.keys(campos).forEach(function(k){ d[k]=campos[k]; }); d.atualizadoEm=agora;
+      (d.historico=d.historico||[]).push({em:agora, por:dmAutor(), acao:'Editada', nota:mud.length?mud.join('; '):'sem mudanças relevantes'}); });
+    if(ok){ state.dmUi.editId = null; state.dmUi.aberto = false; showToast('✅ Alterações salvas.'); renderDemandasTab(); }
+    return;
+  }
+  var d = Object.assign({}, campos, {
     id:'DM'+Date.now().toString(36).toUpperCase()+Math.random().toString(36).slice(2,5).toUpperCase(),
-    detalhes:g('dm-det'), prioridade:g('dm-prio')||'Normal', responsavel:resp, solicitante:dmAutor(),
-    criadoEm:agora, prazo:g('dm-prazo')||hojeLocal(), status:'Aberta', atualizadoEm:agora,
+    solicitante:dmAutor(), criadoEm:agora, status:'Aberta', atualizadoEm:agora,
     historico:[{em:agora, por:dmAutor(), acao:'Demanda aberta — responsável: '+resp}] });
-  var ok = await dmMutar(function(l){ l.push(d); });
+  ok = await dmMutar(function(l){ l.push(d); });
   if(ok){ state.dmUi.aberto = false; showToast('✅ Demanda aberta. Responsável: '+resp); renderDemandasTab(); }
 };
 
