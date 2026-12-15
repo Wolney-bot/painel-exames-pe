@@ -109,7 +109,7 @@ var ESCALA_CFG = {};  /* meta-config.escalaCidade */
 var editId = null;    /* demanda em edição */
 var folgaDia = '';
 var folgaCidade = '';
-var folgaOutras = false, folgaFds = false;
+var folgaOutras = false, folgaFds = false, folgaPrev = false;
 var PESSOAS = [];      /* [{nome, tel, cidade}] — colaboradores ativos, só para sugerir o responsável */
 var VEICULOS = [];     /* nomes/placas para sugerir */
 var lista = [];
@@ -407,11 +407,16 @@ function addDias(iso,n){ var d=new Date(iso+'T12:00:00'); d.setDate(d.getDate()+
 function ativo(c){ return c.status!=='Inativo'&&c.status!=='Desligado'; }
 function folgasDoDia(iso){
   var porId={}; COLABS.forEach(function(c){ porId[c.id]=c; });
-  var folgas={}, outras=[], ja={};
+  var folgas={}, prev={}, outras=[], ja={};
   AUSENCIAS.forEach(function(a){
     if(!(a.inicio<=iso&&(a.fim||a.inicio)>=iso)) return;
     var c=porId[a.colaboradorId]; if(!c||!ativo(c)) return;
-    if(FOLGA_TIPOS_AUS.indexOf(a.tipo)>-1){ (folgas[c.id]=folgas[c.id]||{c:c,tipos:[]}).tipos.push(a.tipo); ja[c.id]=1; }
+    if(FOLGA_TIPOS_AUS.indexOf(a.tipo)>-1){
+      /* folga gerada pela escala automática = PREVISTA (a folga só vale quando é lançada no dia) */
+      if(a.origem==='escala-auto'){ (prev[c.id]=prev[c.id]||{c:c,tipos:[]}).tipos.push(a.tipo); }
+      else (folgas[c.id]=folgas[c.id]||{c:c,tipos:[]}).tipos.push(a.tipo);
+      ja[c.id]=1;
+    }
     else { outras.push({c:c,tipo:a.tipo}); ja[c.id]=1; }
   });
   var dow=new Date(iso+'T12:00:00').getDay(), fds=[], semLista=[];
@@ -426,22 +431,24 @@ function folgasDoDia(iso){
       COLABS.forEach(function(c){ if(ativo(c)&&c.cidade===cid&&!ja[c.id]&&nomes.indexOf(semAcento(c.nome))<0) fds.push(c); });
     });
   }
+  Object.keys(prev).forEach(function(k){ if(folgas[k]) delete prev[k]; });
   var arr=Object.keys(folgas).map(function(k){return folgas[k];});
-  return {folgas:arr,fds:fds,outras:outras,semLista:semLista,dow:dow};
+  return {folgas:arr,previstas:Object.keys(prev).map(function(k){return prev[k];}),fds:fds,outras:outras,semLista:semLista,dow:dow};
 }
 function htmlFolgas(){
   var iso=folgaDia||hojeISO(), r=folgasDoDia(iso);
   var okCid=function(c){ return !folgaCidade||c.cidade===folgaCidade; };
   var cidades=COLABS.filter(ativo).map(function(c){return c.cidade;}).filter(function(x,i,a){return x&&a.indexOf(x)===i;}).sort(ptSort);
-  var folgas=r.folgas.filter(function(x){return okCid(x.c);}), fds=r.fds.filter(okCid), outras=r.outras.filter(function(x){return okCid(x.c);});
+  var folgas=r.folgas.filter(function(x){return okCid(x.c);}), fds=r.fds.filter(okCid), outras=r.outras.filter(function(x){return okCid(x.c);}), previstas=r.previstas.filter(function(x){return okCid(x.c);});
   var h='<div class="card"><div style="display:flex;gap:6px;align-items:center;margin-bottom:10px">'+
     '<button class="btn btn-g" onclick="folgaNav(-1)">◀</button><input type="date" id="f-dia" value="'+e(iso)+'" onchange="folgaSet(this.value)" style="flex:1;border:1.5px solid var(--line);border-radius:8px;padding:8px;font-size:14px;font-family:inherit">'+
     '<button class="btn btn-g" onclick="folgaNav(1)">▶</button><button class="btn btn-p" onclick="folgaSet(\''+hojeISO()+'\')">Hoje</button></div>'+
     '<div class="g2"><div class="f" style="margin-bottom:0"><label>Cidade</label><select id="f-cid" onchange="folgaCid(this.value)"><option value="">Todas</option>'+cidades.map(function(c){return '<option'+(c===folgaCidade?' selected':'')+'>'+e(c)+'</option>';}).join('')+'</select></div>'+
     '<label style="display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;margin-top:20px"><input type="checkbox" id="f-out" '+(folgaOutras?'checked':'')+' onchange="folgaOut(this.checked)"> Incluir férias, atestados e outras ausências</label></div>'+
+    (r.previstas.length?'<label style="display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;margin-top:10px"><input type="checkbox" id="f-prev" '+(folgaPrev?'checked':'')+' onchange="folgaPrevSet(this.checked)"> Incluir folgas previstas pela escala ('+r.previstas.length+')</label>':'')+
     ((r.dow===0||r.dow===6)?'<label style="display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;margin-top:10px"><input type="checkbox" id="f-fds" '+(folgaFds?'checked':'')+' onchange="folgaFdsSet(this.checked)"> Incluir não escalados na força-tarefa (fim de semana)</label>':'')+'</div>';
   h+='<div class="sh">🏖️ De folga em '+DIAS_SEM[r.dow]+', '+fmtDataCompleta(iso)+' ('+folgas.length+')</div>';
-  if(!folgas.length) h+='<div class="empty" style="padding:18px 10px">Nenhuma folga lançada para este dia'+(folgaCidade?' em '+e(folgaCidade):'')+'.</div>';
+  if(!folgas.length) h+='<div class="empty" style="padding:18px 10px">Nenhuma folga lançada para este dia'+(folgaCidade?' em '+e(folgaCidade):'')+'.'+(previstas.length&&!folgaPrev?'<div style="margin-top:6px;color:var(--amber-dk);font-size:12px">Há '+previstas.length+' folga(s) apenas prevista(s) pela escala automática — não confirmadas.</div>':'')+'</div>';
   else {
     var por={}; folgas.forEach(function(x){ (por[x.c.cidade||'Sem cidade']=por[x.c.cidade||'Sem cidade']||[]).push(x); });
     Object.keys(por).sort(ptSort).forEach(function(cid){
@@ -453,6 +460,9 @@ function htmlFolgas(){
             tipos.map(function(t){ return '<span class="badge '+(t==='Folga'?'b-green':'b-teal')+'">'+(t==='Folga'?'Folga (descanso)':'Compensatória (banco de horas)')+'</span>'; }).join('')+'</div>';
         }).join('')+'</div>';
     });
+  }
+  if(folgaPrev&&previstas.length){
+    h+='<div class="sh">🗓️ Previstas pela escala automática — ainda não confirmadas ('+previstas.length+')</div><div class="card">'+previstas.sort(function(a,b){return ptSort(a.c.nome,b.c.nome);}).map(function(x){ return '<div style="padding:5px 0;border-top:1px solid var(--line);font-size:13.5px"><b>'+e(x.c.nome)+'</b> <span style="font-size:11.5px;color:var(--ink-soft)">'+e(x.c.cidade||'')+'</span> <span class="badge b-gray">prevista</span></div>'; }).join('')+'</div>';
   }
   var slVis=r.semLista.filter(function(x){ return !folgaCidade||x===folgaCidade; });
   if(folgaFds&&fds.length){
@@ -472,6 +482,7 @@ function folgaNav(n){ folgaSet(addDias(folgaDia||hojeISO(),n)); }
 function folgaCid(c){ folgaCidade=c; render(); }
 function folgaOut(b){ folgaOutras=!!b; render(); }
 function folgaFdsSet(b){ folgaFds=!!b; render(); }
+function folgaPrevSet(b){ folgaPrev=!!b; render(); }
 
 /* ── ações ── */
 function exigeNome(){ var n=meuNome(); if(!n){ toast('Informe o seu nome no topo da página.'); $('meu-nome').focus(); return ''; } return n; }
