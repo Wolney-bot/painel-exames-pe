@@ -109,7 +109,7 @@ var ESCALA_CFG = {};  /* meta-config.escalaCidade */
 var editId = null;    /* demanda em edição */
 var folgaDia = '';
 var folgaCidade = '';
-var folgaOutras = false;
+var folgaOutras = false, folgaFds = false;
 var PESSOAS = [];      /* [{nome, tel, cidade}] — colaboradores ativos, só para sugerir o responsável */
 var VEICULOS = [];     /* nomes/placas para sugerir */
 var lista = [];
@@ -438,7 +438,8 @@ function htmlFolgas(){
     '<button class="btn btn-g" onclick="folgaNav(-1)">◀</button><input type="date" id="f-dia" value="'+e(iso)+'" onchange="folgaSet(this.value)" style="flex:1;border:1.5px solid var(--line);border-radius:8px;padding:8px;font-size:14px;font-family:inherit">'+
     '<button class="btn btn-g" onclick="folgaNav(1)">▶</button><button class="btn btn-p" onclick="folgaSet(\''+hojeISO()+'\')">Hoje</button></div>'+
     '<div class="g2"><div class="f" style="margin-bottom:0"><label>Cidade</label><select id="f-cid" onchange="folgaCid(this.value)"><option value="">Todas</option>'+cidades.map(function(c){return '<option'+(c===folgaCidade?' selected':'')+'>'+e(c)+'</option>';}).join('')+'</select></div>'+
-    '<label style="display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;margin-top:20px"><input type="checkbox" id="f-out" '+(folgaOutras?'checked':'')+' onchange="folgaOut(this.checked)"> Incluir férias, atestados e outras ausências</label></div></div>';
+    '<label style="display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;margin-top:20px"><input type="checkbox" id="f-out" '+(folgaOutras?'checked':'')+' onchange="folgaOut(this.checked)"> Incluir férias, atestados e outras ausências</label></div>'+
+    ((r.dow===0||r.dow===6)?'<label style="display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;margin-top:10px"><input type="checkbox" id="f-fds" '+(folgaFds?'checked':'')+' onchange="folgaFdsSet(this.checked)"> Incluir não escalados na força-tarefa (fim de semana)</label>':'')+'</div>';
   h+='<div class="sh">🏖️ De folga em '+DIAS_SEM[r.dow]+', '+fmtDataCompleta(iso)+' ('+folgas.length+')</div>';
   if(!folgas.length) h+='<div class="empty" style="padding:18px 10px">Nenhuma folga lançada para este dia'+(folgaCidade?' em '+e(folgaCidade):'')+'.</div>';
   else {
@@ -454,11 +455,11 @@ function htmlFolgas(){
     });
   }
   var slVis=r.semLista.filter(function(x){ return !folgaCidade||x===folgaCidade; });
-  if(fds.length){
+  if(folgaFds&&fds.length){
     h+='<div class="sh">📋 '+(slVis.length?'Sem lista da força-tarefa — de folga':'Não escalados na força-tarefa')+' ('+fds.length+')</div><div class="card"><div style="font-size:12px;color:var(--ink-soft);margin-bottom:6px">Cidade que abre todos os dias: no fim de semana trabalha só quem está na lista da força-tarefa; quem não está está de folga.</div>'+
       fds.sort(function(a,b){return ptSort(a.nome,b.nome);}).map(function(c){ return '<div style="padding:5px 0;border-top:1px solid var(--line);font-size:13.5px"><b>'+e(c.nome)+'</b> <span style="font-size:11.5px;color:var(--ink-soft)">'+e(c.cidade)+'</span></div>'; }).join('')+'</div>';
   }
-  if(slVis.length){
+  if(folgaFds&&slVis.length){
     h+='<div class="banner">ℹ️ Nenhuma lista da força-tarefa lançada para este dia ('+slVis.map(e).join(', ')+'): pela regra, todos estão de folga. Se alguém vai trabalhar, lance a lista no painel.</div>';
   }
   if(folgaOutras){
@@ -470,6 +471,7 @@ function folgaSet(iso){ if(!iso) return; folgaDia=iso; render(); }
 function folgaNav(n){ folgaSet(addDias(folgaDia||hojeISO(),n)); }
 function folgaCid(c){ folgaCidade=c; render(); }
 function folgaOut(b){ folgaOutras=!!b; render(); }
+function folgaFdsSet(b){ folgaFds=!!b; render(); }
 
 /* ── ações ── */
 function exigeNome(){ var n=meuNome(); if(!n){ toast('Informe o seu nome no topo da página.'); $('meu-nome').focus(); return ''; } return n; }
