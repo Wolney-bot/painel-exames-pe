@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Painel de Demandas — CNH PE</title>
+<style>
+:root{
+  --teal:#1B6B5E;--teal-dk:#134F46;--teal-lt:#EBF7F4;
+  --green:#276749;--green-lt:#EBF7F0;--green-bd:#6FCF97;
+  --red:#C53030;--red-lt:#FFF5F5;--red-bd:#FC8181;
+  --amber:#856404;--amber-lt:#FFFBF0;--amber-bd:#FFD700;
+  --ink:#1A202C;--ink-soft:#718096;
+  --bg:#F7FAFC;--white:#fff;--line:#E2E8F0;
+  --r:10px;--sh:0 2px 8px rgba(0,0,0,.08);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:Inter,system-ui,sans-serif;background:var(--bg);color:var(--ink);padding-bottom:50px}
+.wrap{max-width:720px;margin:0 auto;padding:12px 14px}
+.hd{background:var(--teal);color:#fff;padding:14px 18px;border-radius:var(--r);margin-bottom:12px}
+.hd h1{font-size:16px;font-weight:700}
+.hd p{font-size:12px;opacity:.85;margin-top:2px}
+.me{display:flex;align-items:center;gap:8px;background:var(--white);border-radius:var(--r);padding:8px 12px;box-shadow:var(--sh);margin-bottom:12px;font-size:12.5px}
+.me label{font-weight:700;color:var(--ink-soft);white-space:nowrap}
+.me input{flex:1;border:1.5px solid var(--line);border-radius:8px;padding:6px 10px;font-size:13.5px;font-family:inherit;min-width:0}
+.tabs{display:flex;gap:6px;background:var(--white);border-radius:var(--r);padding:4px;box-shadow:var(--sh);margin-bottom:12px}
+.tab{flex:1;padding:9px 4px;border:none;border-radius:8px;cursor:pointer;font-size:13px;font-weight:600;background:none;color:var(--ink-soft)}
+.tab.on{background:var(--teal);color:#fff}
+.card{background:var(--white);border-radius:var(--r);padding:14px;margin-bottom:10px;box-shadow:var(--sh);border:1.5px solid transparent}
+.card.late{border-color:var(--red-bd);background:var(--red-lt)}
+.card.urg{border-left:5px solid var(--red)}
+.card.alta{border-left:5px solid #DD8A1B}
+.card.norm{border-left:5px solid var(--green-bd)}
+.ch{display:flex;align-items:flex-start;gap:8px;flex-wrap:wrap}
+.ct{font-size:14px;font-weight:700;flex:1;min-width:180px}
+.meta{font-size:12px;color:var(--ink-soft);margin-top:5px;line-height:1.5}
+.meta b{color:var(--ink)}
+.badge{display:inline-flex;align-items:center;gap:3px;padding:2px 8px;border-radius:20px;font-size:11.5px;font-weight:700;white-space:nowrap}
+.b-red{background:#FED7D7;color:var(--red)}
+.b-amber{background:#FEEBC8;color:#9C4221}
+.b-green{background:var(--green-lt);color:var(--green)}
+.b-gray{background:#EDF2F7;color:#4A5568}
+.b-teal{background:var(--teal-lt);color:var(--teal-dk)}
+.late-msg{margin-top:8px;font-size:12.5px;font-weight:700;color:var(--red)}
+.acts{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
+.btn{border:none;border-radius:8px;padding:8px 12px;font-size:12.5px;font-weight:700;cursor:pointer;display:inline-flex;align-items:center;gap:5px;text-decoration:none}
+.btn-p{background:var(--teal);color:#fff}
+.btn-ok{background:var(--green);color:#fff}
+.btn-wa{background:#25D366;color:#fff}
+.btn-g{background:#EDF2F7;color:var(--ink)}
+.btn-big{width:100%;padding:13px;font-size:14px;justify-content:center}
+.box{margin-top:10px;background:var(--bg);border:1.5px solid var(--line);border-radius:8px;padding:10px}
+.box textarea{width:100%;border:1.5px solid var(--line);border-radius:8px;padding:8px 10px;font-size:13.5px;font-family:inherit;min-height:64px;resize:vertical}
+.hist{margin-top:8px;font-size:11.5px;color:var(--ink-soft);border-top:1px dashed var(--line);padding-top:6px}
+.hist div{margin-top:2px}
+.sum{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px}
+.kpi{background:var(--white);border-radius:var(--r);box-shadow:var(--sh);padding:10px;text-align:center}
+.kpi .n{font-size:22px;font-weight:800}
+.kpi .l{font-size:11px;color:var(--ink-soft);font-weight:600}
+.kpi.red .n{color:var(--red)}
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+.chip{border:1.5px solid var(--line);background:var(--white);border-radius:20px;padding:6px 12px;font-size:12.5px;font-weight:700;cursor:pointer;color:var(--ink-soft)}
+.chip.on{background:var(--teal);border-color:var(--teal);color:#fff}
+.g2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+@media(max-width:480px){.g2{grid-template-columns:1fr}.sum{grid-template-columns:repeat(3,1fr)}}
+.f{display:flex;flex-direction:column;gap:4px;margin-bottom:10px}
+.f label{font-size:12px;font-weight:600;color:var(--ink-soft)}
+.f input,.f select,.f textarea{border:1.5px solid var(--line);border-radius:8px;padding:9px 10px;font-size:14px;color:var(--ink);background:var(--white);font-family:inherit;width:100%}
+.f textarea{resize:vertical;min-height:72px}
+.f input:focus,.f select:focus,.f textarea:focus{outline:none;border-color:var(--teal)}
+.tipos{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:12px}
+.tipo{border:2px solid var(--line);background:var(--white);border-radius:var(--r);padding:12px 6px;text-align:center;cursor:pointer;font-size:12.5px;font-weight:700;color:var(--ink-soft)}
+.tipo .i{font-size:24px;display:block;margin-bottom:4px}
+.tipo.on{border-color:var(--teal);background:var(--teal-lt);color:var(--teal-dk)}
+.req{color:var(--red)}
+.empty{text-align:center;padding:36px 10px;color:var(--ink-soft);font-size:13.5px}
+.toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%) translateY(60px);background:#1A202C;color:#fff;padding:9px 18px;border-radius:999px;font-size:13px;font-weight:600;opacity:0;transition:all .25s;z-index:99;max-width:92vw;text-align:center}
+.toast.on{opacity:1;transform:translateX(-50%) translateY(0)}
+.sh{font-size:11.5px;font-weight:700;text-transform:uppercase;letter-spacing:.6px;color:var(--ink-soft);margin:14px 0 8px}
+.banner{background:var(--amber-lt);border:1.5px solid var(--amber-bd);color:var(--amber);border-radius:var(--r);padding:10px 14px;margin-bottom:12px;font-size:13px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="hd"><h1>📌 Painel de Demandas — CNH PE</h1><p>Movimentações de veículos · Folgas do dia · Manutenções prioritárias</p></div>
+  <div class="me"><label for="meu-nome">Seu nome:</label><input id="meu-nome" type="text" placeholder="Quem está usando (obrigatório para registrar)" autocomplete="name"></div>
+  <div id="app"><div class="empty">⏳ Carregando…</div></div>
+</div>
+<div class="toast" id="toast"></div>
+<script>
+var SB_URL = 'https://dvypppchbsntnhnqttdq.supabase.co';
+var SB_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImR2eXBwcGNoYnNudG5obnF0dGRxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODI4OTgzNDcsImV4cCI6MjA5ODQ3NDM0N30.QFjjTM8-g6w-nf_zuuEEn8bOo00l-ZBt6wlP5PxpfHE';
+var DB_KEY = 'painel-demandas';
+var NOME_KEY = 'dm_nome_v1';
+
+var TIPOS = {
+  movimentacao:{ic:'🚚', lb:'Movimentação de veículo', plural:'Movimentações pendentes'},
+  folga:{ic:'🏖️', lb:'Folga do dia', plural:'Folgas do dia'},
+  manutencao:{ic:'🔧', lb:'Manutenção', plural:'Manutenções'}
+};
+var TIPOS_FOLGA = ['Folga obrigatória (7º dia)','Folga compensatória (banco de horas)','Outra'];
+var CIDADES = ['Recife','Caruaru','Garanhuns','Petrolina','Arcoverde','Afogados da Ingazeira','Belo Jardim','Pesqueira','Araripina','Ouricuri','Salgueiro','Serra Talhada','Vitória de Santo Antão','Timbaúba','Limoeiro','Palmares','Surubim','Sta Cruz do Capibaribe'];
+var PESSOAS = [];      /* [{nome, tel, cidade}] — colaboradores ativos, só para sugerir o responsável */
+var VEICULOS = [];     /* nomes/placas para sugerir */
+var lista = [];
+var view = 'pend';     /* pend | nova | resolvidas */
+var filtro = '';       /* '' | tipo */
+var novoTipo = 'movimentacao';
+var acao = null;       /* {id, kind:'resolver'|'comentar'} */
+var carregou = false;
+
+function e(s){ return (s==null?'':String(s)).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];}); }
+function $(id){ return document.getElementById(id); }
+function toast(m){ var t=$('toast'); t.textContent=m; t.className='toast on'; clearTimeout(toast._t); toast._t=setTimeout(function(){t.className='toast';},2800); }
+function pad(n){ return String(n).padStart(2,'0'); }
+function hojeISO(){ var d=new Date(); return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate()); }
+function fmtData(iso){ if(!iso) return '—'; var p=String(iso).slice(0,10).split('-'); return p.length===3 ? p[2]+'/'+p[1] : iso; }
+function fmtDataCompleta(iso){ if(!iso) return '—'; var p=String(iso).slice(0,10).split('-'); return p.length===3 ? p[2]+'/'+p[1]+'/'+p[0] : iso; }
+function fmtDH(iso){ if(!iso) return ''; var d=new Date(iso); if(isNaN(d)) return ''; return pad(d.getDate())+'/'+pad(d.getMonth()+1)+' '+pad(d.getHours())+':'+pad(d.getMinutes()); }
+function diasEntre(a,b){ var A=new Date(a+'T12:00:00'), B=new Date(b+'T12:00:00'); return Math.round((B-A)/86400000); }
+function meuNome(){ var v=($('meu-nome')||{}).value||''; return v.trim(); }
+function primeiroNome(n){ return String(n||'').trim().split(/\s+/)[0]||''; }
+function semAcento(s){ return String(s||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').trim(); }
+
+/* ── Supabase REST ── */
+function sbGetRaw(key){
+  return new Promise(function(res){
+    var xhr=new XMLHttpRequest();
+    xhr.open('GET',SB_URL+'/rest/v1/kv_store?key=eq.'+encodeURIComponent(key)+'&select=value&limit=1',true);
+    xhr.setRequestHeader('apikey',SB_KEY); xhr.setRequestHeader('Authorization','Bearer '+SB_KEY);
+    xhr.timeout=30000;
+    xhr.onload=function(){
+      if(xhr.status>=200&&xhr.status<300){ try{ var d=JSON.parse(xhr.responseText); res({ok:true,value:(d&&d[0])?d[0].value:null}); }catch(_){ res({ok:false,value:null}); } }
+      else res({ok:false,value:null});
+    };
+    xhr.onerror=xhr.ontimeout=function(){ res({ok:false,value:null}); };
+    xhr.send();
+  });
+}
+function sbSet(key,value){
+  return new Promise(function(res){
+    var xhr=new XMLHttpRequest();
+    xhr.open('POST',SB_URL+'/rest/v1/kv_store',true);
+    xhr.setRequestHeader('apikey',SB_KEY); xhr.setRequestHeader('Authorization','Bearer '+SB_KEY);
+    xhr.setRequestHeader('Content-Type','application/json'); xhr.setRequestHeader('Prefer','resolution=merge-duplicates');
+    xhr.timeout=30000;
+    xhr.onload=function(){ res({ok:xhr.status>=200&&xhr.status<300}); };
+    xhr.onerror=xhr.ontimeout=function(){ res({ok:false}); };
+    xhr.send(JSON.stringify({key:key,value:value}));
+  });
+}
+/* lê a versão MAIS RECENTE do banco; só devolve ok:true se realmente leu (ou se a lista ainda não existe) */
+async function lerAtual(){
+  var r=await sbGetRaw(DB_KEY);
+  if(!r.ok) return {ok:false,lista:[]};
+  if(!r.value) return {ok:true,lista:[]};
+  try{ var a=JSON.parse(r.value); return {ok:true,lista:Array.isArray(a)?a:[]}; }catch(_){ return {ok:false,lista:[]}; }
+}
+/* aplica a mudança sobre a lista mais recente do banco (ninguém apaga o que outra pessoa acabou de salvar) */
+async function mutar(fn){
+  var r=await lerAtual();
+  if(!r.ok) throw new Error('leitura');
+  var resultado=fn(r.lista);
+  var w=await sbSet(DB_KEY,JSON.stringify(r.lista));
+  if(!w.ok) throw new Error('gravação');
+  lista=r.lista;
+  return resultado;
+}
+
+/* ── regras ── */
+function atraso(d,hoje){ return (d.status!=='Resolvida' && d.prazo && d.prazo<hoje) ? diasEntre(d.prazo,hoje) : 0; }
+function pesoPrio(p){ return p==='Urgente'?0:(p==='Alta'?1:2); }
+function ordenar(a,b){
+  var h=hojeISO(), la=atraso(a,h)>0?0:1, lb=atraso(b,h)>0?0:1;
+  if(la!==lb) return la-lb;
+  if(pesoPrio(a.prioridade)!==pesoPrio(b.prioridade)) return pesoPrio(a.prioridade)-pesoPrio(b.prioridade);
+  return String(a.prazo||'').localeCompare(String(b.prazo||'')) || String(a.criadoEm||'').localeCompare(String(b.criadoEm||''));
+}
+function achar(id){ for(var i=0;i<lista.length;i++) if(lista[i].id===id) return lista[i]; return null; }
+function telDe(nome){
+  var n=semAcento(nome);
+  for(var i=0;i<PESSOAS.length;i++){ if(semAcento(PESSOAS[i].nome)===n && PESSOAS[i].tel){ var d=String(PESSOAS[i].tel).replace(/\D/g,''); if(d.length>=10){ if(d.length<=11) d='55'+d; return d; } } }
+  return '';
+}
+function linkPainel(){ return location.origin+location.pathname; }
+function msgCobranca(d){
+  var h=hojeISO(), n=atraso(d,h);
+  return 'Olá, '+primeiroNome(d.responsavel)+'! 📌 A demanda "'+d.titulo+'"'+(d.cidade?' ('+d.cidade+')':'')+' está '+
+    (n>0?'sem solução há '+n+' dia'+(n>1?'s':'')+' (prazo era '+fmtData(d.prazo)+')':'pendente com prazo '+fmtData(d.prazo))+
+    '. Pode me atualizar o que foi feito ou o que está travando?\n'+linkPainel();
+}
+function linkWhats(d){
+  var tel=telDe(d.responsavel);
+  return 'https://wa.me/'+tel+'?text='+encodeURIComponent(msgCobranca(d));
+}
+function tituloAuto(f){
+  if(f.tipo==='movimentacao') return 'Mover '+(f.veiculo||'veículo')+(f.origem||f.destino?': '+(f.origem||'?')+' → '+(f.destino||'?'):'');
+  if(f.tipo==='folga') return 'Folga — '+(f.colaborador||'colaborador')+' ('+fmtData(f.dataFolga)+')';
+  return 'Manutenção — '+(f.veiculo||'veículo')+(f.problema?': '+f.problema:'');
+}
+
+/* ── tela ── */
+function render(){
+  var app=$('app');
+  if(!carregou){ app.innerHTML='<div class="empty">⏳ Carregando…</div>'; return; }
+  var hoje=hojeISO();
+  var abertas=lista.filter(function(d){return d.status!=='Resolvida';});
+  var atrasadas=abertas.filter(function(d){return atraso(d,hoje)>0;});
+  var resolv=lista.filter(function(d){return d.status==='Resolvida';});
+  var h='<div class="tabs">'+
+    '<button class="tab'+(view==='pend'?' on':'')+'" onclick="irView(\'pend\')">📌 Pendentes ('+abertas.length+')</button>'+
+    '<button class="tab'+(view==='nova'?' on':'')+'" onclick="irView(\'nova\')">➕ Nova demanda</button>'+
+    '<button class="tab'+(view==='resolvidas'?' on':'')+'" onclick="irView(\'resolvidas\')">✅ Resolvidas</button></div>';
+  if(view==='nova') h+=htmlNova();
+  else if(view==='resolvidas') h+=htmlResolvidas(resolv);
+  else h+=htmlPendentes(abertas,atrasadas,hoje);
+  app.innerHTML=h;
+  if(view==='nova') ajustaForm();
+}
+function irView(v){ view=v; acao=null; render(); window.scrollTo(0,0); }
+
+function htmlPendentes(abertas,atrasadas,hoje){
+  var venceHoje=abertas.filter(function(d){return d.prazo===hoje;}).length;
+  var h='<div class="sum"><div class="kpi'+(atrasadas.length?' red':'')+'"><div class="n">'+atrasadas.length+'</div><div class="l">⚠️ Não resolvidas (cobrar)</div></div>'+
+    '<div class="kpi"><div class="n">'+venceHoje+'</div><div class="l">📅 Prazo hoje</div></div>'+
+    '<div class="kpi"><div class="n">'+abertas.length+'</div><div class="l">📌 Abertas no total</div></div></div>';
+  h+='<div class="chips"><button class="chip'+(filtro===''?' on':'')+'" onclick="setFiltro(\'\')">Todas</button>'+
+    Object.keys(TIPOS).map(function(k){ var n=abertas.filter(function(d){return d.tipo===k;}).length; return '<button class="chip'+(filtro===k?' on':'')+'" onclick="setFiltro(\''+k+'\')">'+TIPOS[k].ic+' '+e(TIPOS[k].lb)+' ('+n+')</button>'; }).join('')+
+    '<button class="chip" onclick="recarregar(true)">↻ Atualizar</button></div>';
+  var l=abertas.filter(function(d){return !filtro||d.tipo===filtro;}).sort(ordenar);
+  if(!l.length) return h+'<div class="empty">🎉 Nada pendente'+(filtro?' neste tipo':'')+'.<br>Use “➕ Nova demanda” para abrir uma.</div>';
+  if(atrasadas.length){
+    h+='<div class="sh">⚠️ Não resolvidas de dias anteriores</div>';
+    l.filter(function(d){return atraso(d,hoje)>0;}).forEach(function(d){ h+=cardHtml(d,hoje); });
+    var resto=l.filter(function(d){return atraso(d,hoje)<=0;});
+    if(resto.length){ h+='<div class="sh">📅 Do dia / próximos</div>'; resto.forEach(function(d){ h+=cardHtml(d,hoje); }); }
+  } else l.forEach(function(d){ h+=cardHtml(d,hoje); });
+  return h;
+}
+function cardHtml(d,hoje){
+  var n=atraso(d,hoje), t=TIPOS[d.tipo]||{ic:'📌',lb:d.tipo};
+  var cls='card '+(d.prioridade==='Urgente'?'urg':d.prioridade==='Alta'?'alta':'norm')+(n>0?' late':'');
+  var h='<div class="'+cls+'"><div class="ch"><div class="ct">'+t.ic+' '+e(d.titulo)+'</div>'+
+    '<span class="badge '+(d.prioridade==='Urgente'?'b-red':d.prioridade==='Alta'?'b-amber':'b-green')+'">'+e(d.prioridade||'Normal')+'</span>'+
+    '<span class="badge '+(d.status==='Em andamento'?'b-teal':'b-gray')+'">'+e(d.status)+'</span></div>';
+  h+='<div class="meta"><b>👤 Responsável: '+e(d.responsavel)+'</b>'+(d.cidade?' · 📍 '+e(d.cidade):'')+' · 📅 Prazo: '+fmtData(d.prazo)+'<br>'+
+    'Aberta por '+e(d.solicitante||'—')+' em '+fmtDH(d.criadoEm)+(d.detalhes?'<br>📝 '+e(d.detalhes):'')+extraHtml(d)+'</div>';
+  if(n>0) h+='<div class="late-msg">⚠️ Não resolvida há '+n+' dia'+(n>1?'s':'')+' — cobrar '+e(d.responsavel)+'</div>';
+  h+='<div class="acts">';
+  if(d.status!=='Em andamento') h+='<button class="btn btn-p" onclick="iniciar(\''+d.id+'\')">▶ Em andamento</button>';
+  h+='<button class="btn btn-ok" onclick="abrirAcao(\''+d.id+'\',\'resolver\')">✅ Resolver</button>'+
+     '<button class="btn btn-wa" onclick="cobrar(\''+d.id+'\')">📲 Cobrar no WhatsApp</button>'+
+     '<button class="btn btn-g" onclick="abrirAcao(\''+d.id+'\',\'comentar\')">💬 Comentar</button></div>';
+  if(acao && acao.id===d.id){
+    h+='<div class="box"><div class="f" style="margin-bottom:8px"><label>'+(acao.kind==='resolver'?'O que foi feito para resolver? <span class="req">*</span>':'Comentário <span class="req">*</span>')+'</label><textarea id="acao-txt" placeholder="'+(acao.kind==='resolver'?'Ex.: veículo entregue em Caruaru às 15h':'Ex.: aguardando peça, previsão amanhã')+'"></textarea></div>'+
+       '<div class="acts" style="margin-top:0"><button class="btn '+(acao.kind==='resolver'?'btn-ok':'btn-p')+'" onclick="confirmarAcao()">'+(acao.kind==='resolver'?'✅ Confirmar solução':'Salvar comentário')+'</button><button class="btn btn-g" onclick="abrirAcao(null)">Cancelar</button></div></div>';
+  }
+  if((d.historico||[]).length){
+    h+='<div class="hist">'+d.historico.slice(-4).map(function(x){ return '<div>• '+fmtDH(x.em)+' — <b>'+e(x.por||'—')+'</b>: '+e(x.acao)+(x.nota?' — '+e(x.nota):'')+'</div>'; }).join('')+'</div>';
+  }
+  return h+'</div>';
+}
+function extraHtml(d){
+  var p=[];
+  if(d.tipo==='movimentacao'){ if(d.veiculo) p.push('🚐 '+e(d.veiculo)); if(d.origem||d.destino) p.push(e(d.origem||'?')+' → '+e(d.destino||'?')); }
+  else if(d.tipo==='folga'){ if(d.tipoFolga) p.push(e(d.tipoFolga)); if(d.cobertura) p.push('Cobertura: '+e(d.cobertura)); }
+  else if(d.tipo==='manutencao'){ if(d.veiculo) p.push('🚐 '+e(d.veiculo)); }
+  return p.length?'<br>'+p.join(' · '):'';
+}
+function setFiltro(f){ filtro=f; acao=null; render(); }
+function abrirAcao(id,kind){ acao=id?{id:id,kind:kind}:null; render(); var t=$('acao-txt'); if(t) t.focus(); }
+
+function htmlResolvidas(resolv){
+  var l=resolv.slice().sort(function(a,b){ return String(b.resolvidoEm||'').localeCompare(String(a.resolvidoEm||'')); }).slice(0,60);
+  if(!l.length) return '<div class="empty">Nenhuma demanda resolvida ainda.</div>';
+  return '<div class="sh">Últimas resolvidas</div>'+l.map(function(d){
+    var t=TIPOS[d.tipo]||{ic:'📌'};
+    return '<div class="card norm"><div class="ch"><div class="ct">'+t.ic+' '+e(d.titulo)+'</div><span class="badge b-green">Resolvida</span></div>'+
+      '<div class="meta">👤 '+e(d.responsavel)+(d.cidade?' · 📍 '+e(d.cidade):'')+'<br>✅ Resolvida por <b>'+e(d.resolvidoPor||'—')+'</b> em '+fmtDH(d.resolvidoEm)+'<br>🛠 '+e(d.solucao||'—')+'</div>'+
+      '<div class="acts"><button class="btn btn-g" onclick="reabrir(\''+d.id+'\')">↩ Reabrir</button></div></div>';
+  }).join('');
+}
+
+/* ── nova demanda ── */
+function opts(arr,vazio){ return (vazio?'<option value="">'+vazio+'</option>':'')+arr.map(function(c){return '<option>'+e(c)+'</option>';}).join(''); }
+function htmlNova(){
+  var pessoas=PESSOAS.map(function(p){return p.nome;}).filter(function(v,i,a){return a.indexOf(v)===i;}).sort(function(a,b){return a.localeCompare(b,'pt-BR');});
+  var h='<div class="tipos">'+Object.keys(TIPOS).map(function(k){ return '<div class="tipo'+(novoTipo===k?' on':'')+'" onclick="setTipo(\''+k+'\')"><span class="i">'+TIPOS[k].ic+'</span>'+e(TIPOS[k].lb)+'</div>'; }).join('')+'</div>';
+  h+='<div class="card">';
+  if(novoTipo==='movimentacao'){
+    h+='<div class="f"><label>Veículo (placa ou nome) <span class="req">*</span></label><input id="n-veic" list="dl-veic" placeholder="Ex.: 01-PDJ7333"></div>'+
+       '<div class="g2"><div class="f"><label>Origem</label><select id="n-orig">'+opts(CIDADES,'Selecione…')+'</select></div>'+
+       '<div class="f"><label>Destino <span class="req">*</span></label><select id="n-dest">'+opts(CIDADES,'Selecione…')+'</select></div></div>';
+  } else if(novoTipo==='folga'){
+    h+='<div class="f"><label>Colaborador que vai folgar <span class="req">*</span></label><input id="n-colab" list="dl-pess" placeholder="Nome do colaborador"></div>'+
+       '<div class="g2"><div class="f"><label>Data da folga <span class="req">*</span></label><input id="n-dfolga" type="date" value="'+hojeISO()+'"></div>'+
+       '<div class="f"><label>Tipo</label><select id="n-tfolga">'+opts(TIPOS_FOLGA)+'</select></div></div>'+
+       '<div class="g2"><div class="f"><label>Cidade</label><select id="n-cid">'+opts(CIDADES,'Selecione…')+'</select></div>'+
+       '<div class="f"><label>Quem cobre (se houver)</label><input id="n-cob" list="dl-pess" placeholder="Nome"></div></div>';
+  } else {
+    h+='<div class="f"><label>Veículo (placa ou nome) <span class="req">*</span></label><input id="n-veic" list="dl-veic" placeholder="Ex.: 01-PDJ7333"></div>'+
+       '<div class="f"><label>Problema / serviço <span class="req">*</span></label><input id="n-prob" placeholder="Ex.: troca de embreagem, pneu furado"></div>'+
+       '<div class="f"><label>Cidade</label><select id="n-cid">'+opts(CIDADES,'Selecione…')+'</select></div>';
+  }
+  h+='<div class="f"><label>👤 Responsável por resolver <span class="req">*</span></label><select id="n-resp" onchange="ajustaForm()"><option value="">Selecione…</option>'+pessoas.map(function(n){return '<option>'+e(n)+'</option>';}).join('')+'<option value="__outro">✍️ Outro (digitar o nome)</option></select>'+
+     '<input id="n-resp-txt" placeholder="Nome do responsável" style="display:none;margin-top:6px"></div>'+
+     '<div class="g2"><div class="f"><label>Prioridade</label><select id="n-prio"><option'+(novoTipo==='manutencao'?'':' selected')+'>Normal</option><option'+(novoTipo==='manutencao'?' selected':'')+'>Alta</option><option>Urgente</option></select></div>'+
+     '<div class="f"><label>Prazo para resolver</label><input id="n-prazo" type="date" value="'+hojeISO()+'"></div></div>'+
+     '<div class="f"><label>Detalhes (opcional)</label><textarea id="n-det" placeholder="Informações que ajudem quem vai resolver"></textarea></div>'+
+     '<button class="btn btn-p btn-big" id="n-salvar" onclick="salvarNova()">📌 Abrir demanda</button>'+
+     '<p style="font-size:11.5px;color:var(--ink-soft);margin-top:8px;text-align:center">Se não for resolvida até o prazo, ela aparece em vermelho no dia seguinte para cobrança.</p></div>';
+  h+='<datalist id="dl-veic">'+VEICULOS.map(function(v){return '<option value="'+e(v)+'">';}).join('')+'</datalist>'+
+     '<datalist id="dl-pess">'+PESSOAS.map(function(p){return '<option value="'+e(p.nome)+'">';}).join('')+'</datalist>';
+  return h;
+}
+function setTipo(t){ novoTipo=t; render(); }
+function ajustaForm(){
+  var s=$('n-resp'), t=$('n-resp-txt'); if(s&&t) t.style.display=(s.value==='__outro')?'block':'none';
+  var d=$('n-dfolga'), p=$('n-prazo');
+  if(d&&p&&!d._lig){ d._lig=1; d.addEventListener('change',function(){ p.value=d.value; }); }
+}
+function v(id){ var x=$(id); return x?String(x.value||'').trim():''; }
+async function salvarNova(){
+  var nome=meuNome();
+  if(!nome){ toast('Informe o seu nome no topo da página.'); $('meu-nome').focus(); return; }
+  var resp=v('n-resp'); if(resp==='__outro') resp=v('n-resp-txt');
+  if(!resp){ toast('Informe o RESPONSÁVEL pela demanda.'); return; }
+  var f={tipo:novoTipo};
+  if(novoTipo==='movimentacao'){ f.veiculo=v('n-veic'); f.origem=v('n-orig'); f.destino=v('n-dest');
+    if(!f.veiculo){ toast('Informe o veículo.'); return; } if(!f.destino){ toast('Informe o destino.'); return; } f.cidade=f.destino; }
+  else if(novoTipo==='folga'){ f.colaborador=v('n-colab'); f.dataFolga=v('n-dfolga'); f.tipoFolga=v('n-tfolga'); f.cobertura=v('n-cob'); f.cidade=v('n-cid');
+    if(!f.colaborador){ toast('Informe o colaborador.'); return; } if(!f.dataFolga){ toast('Informe a data da folga.'); return; } }
+  else { f.veiculo=v('n-veic'); f.problema=v('n-prob'); f.cidade=v('n-cid');
+    if(!f.veiculo){ toast('Informe o veículo.'); return; } if(!f.problema){ toast('Informe o problema.'); return; } }
+  var agora=new Date().toISOString();
+  var d=Object.assign({},f,{
+    id:'DM'+Date.now().toString(36).toUpperCase()+Math.random().toString(36).slice(2,5).toUpperCase(),
+    titulo:tituloAuto(f), detalhes:v('n-det'), prioridade:v('n-prio')||'Normal', responsavel:resp,
+    solicitante:nome, criadoEm:agora, prazo:v('n-prazo')||hojeISO(), status:'Aberta', atualizadoEm:agora,
+    historico:[{em:agora,por:nome,acao:'Demanda aberta — responsável: '+resp}]
+  });
+  var b=$('n-salvar'); if(b){ b.disabled=true; b.textContent='Salvando…'; }
+  try{ await mutar(function(l){ l.push(d); }); toast('✅ Demanda aberta. Responsável: '+resp); view='pend'; filtro=''; render(); }
+  catch(err){ toast('❌ Não foi possível salvar ('+err.message+'). Tente de novo.'); if(b){ b.disabled=false; b.textContent='📌 Abrir demanda'; } }
+}
+
+/* ── ações ── */
+function exigeNome(){ var n=meuNome(); if(!n){ toast('Informe o seu nome no topo da página.'); $('meu-nome').focus(); return ''; } return n; }
+async function iniciar(id){
+  var nome=exigeNome(); if(!nome) return;
+  try{ await mutar(function(l){ var d=l.filter(function(x){return x.id===id;})[0]; if(!d) return;
+    d.status='Em andamento'; d.atualizadoEm=new Date().toISOString(); (d.historico=d.historico||[]).push({em:d.atualizadoEm,por:nome,acao:'Marcada como em andamento'}); });
+    toast('▶ Em andamento.'); render(); }
+  catch(err){ toast('❌ Não foi possível atualizar. Tente de novo.'); }
+}
+async function confirmarAcao(){
+  if(!acao) return; var nome=exigeNome(); if(!nome) return;
+  var txt=v('acao-txt'); if(txt.length<3){ toast('Escreva o que foi feito.'); return; }
+  var a=acao;
+  try{ await mutar(function(l){ var d=l.filter(function(x){return x.id===a.id;})[0]; if(!d) return;
+    var agora=new Date().toISOString(); d.atualizadoEm=agora; d.historico=d.historico||[];
+    if(a.kind==='resolver'){ d.status='Resolvida'; d.resolvidoEm=agora; d.resolvidoPor=nome; d.solucao=txt; d.historico.push({em:agora,por:nome,acao:'Resolvida',nota:txt}); }
+    else d.historico.push({em:agora,por:nome,acao:'Comentário',nota:txt}); });
+    toast(a.kind==='resolver'?'✅ Demanda resolvida.':'💬 Comentário salvo.'); acao=null; render(); }
+  catch(err){ toast('❌ Não foi possível salvar. Tente de novo.'); }
+}
+async function reabrir(id){
+  var nome=exigeNome(); if(!nome) return;
+  try{ await mutar(function(l){ var d=l.filter(function(x){return x.id===id;})[0]; if(!d) return;
+    var agora=new Date().toISOString(); d.status='Aberta'; d.atualizadoEm=agora; delete d.resolvidoEm; delete d.resolvidoPor;
+    (d.historico=d.historico||[]).push({em:agora,por:nome,acao:'Reaberta'}); });
+    toast('↩ Demanda reaberta.'); view='pend'; render(); }
+  catch(err){ toast('❌ Não foi possível reabrir. Tente de novo.'); }
+}
+function cobrar(id){
+  var d=achar(id); if(!d) return; var nome=meuNome();
+  var url=linkWhats(d);
+  if(!telDe(d.responsavel)) toast('Sem telefone cadastrado — escolha o contato no WhatsApp.');
+  window.open(url,'_blank');
+  mutar(function(l){ var x=l.filter(function(y){return y.id===id;})[0]; if(!x) return; var agora=new Date().toISOString();
+    x.cobrancas=(x.cobrancas||0)+1; x.atualizadoEm=agora; (x.historico=x.historico||[]).push({em:agora,por:nome||'—',acao:'Cobrança enviada a '+x.responsavel}); }).then(render).catch(function(){});
+}
+
+/* ── carga ── */
+async function carregarApoio(){
+  var r=await sbGetRaw('colaboradores-lista');
+  if(r.ok&&r.value){ try{ JSON.parse(r.value).forEach(function(c){ if(c&&c.nome&&c.status!=='Inativo'&&c.status!=='Desligado') PESSOAS.push({nome:String(c.nome),tel:c.telefone||'',cidade:c.cidade||''}); }); }catch(_){} }
+  var rv=await sbGetRaw('veiculos-lista');
+  if(rv.ok&&rv.value){ try{ JSON.parse(rv.value).forEach(function(x){ if(x&&x.nome&&x.ativo!==false) VEICULOS.push(String(x.nome)); }); }catch(_){} }
+  var rc=await sbGetRaw('meta-config');
+  if(rc.ok&&rc.value){ try{ var mc=JSON.parse(rc.value); if(Array.isArray(mc.cidadesExtras)) mc.cidadesExtras.forEach(function(x){ if(x&&x.nome&&CIDADES.indexOf(x.nome)<0) CIDADES.push(x.nome); }); }catch(_){} }
+  if(CIDADES.indexOf('Carpina')<0) CIDADES.push('Carpina');
+}
+async function recarregar(manual){
+  var r=await lerAtual();
+  if(r.ok){ lista=r.lista; carregou=true; if(manual) toast('Lista atualizada.'); }
+  else { carregou=true; toast('⚠️ Sem conexão com o banco. A lista pode estar incompleta.'); }
+  render();
+}
+(async function(){
+  try{ $('meu-nome').value=localStorage.getItem(NOME_KEY)||''; }catch(_){}
+  $('meu-nome').addEventListener('input',function(){ try{ localStorage.setItem(NOME_KEY,$('meu-nome').value); }catch(_){} });
+  render();
+  await Promise.all([recarregar(false),carregarApoio()]);
+  render();
+  setInterval(function(){ if(document.hidden||view!=='pend'||acao) return; var a=document.activeElement; if(a&&/INPUT|TEXTAREA|SELECT/.test(a.tagName)) return; recarregar(false); },90000);
+})();
+</script>
+</body>
+</html>
