@@ -531,6 +531,7 @@ var state = {
   filtroDiarioPatio: '',
   metaConfig: {},
   demandas: [],
+  dmLista: [], dmUi: {tipoNovo:'movimentacao', acao:null, filtro:'', aberto:false, carregou:false},
   filtroPrioDemanda: 'Todas',
   checklistsTroca: [],
   metasCateg: {}
@@ -724,7 +725,7 @@ window.__tentarReconectar = async function(){
     _ocultarBannerConexao();
     showToast('✅ Conexão restaurada! Sincronizando dados locais…');
     /* reenvia para Supabase qualquer dado salvo localmente durante a indisponibilidade */
-    var SK_ALL = ['chamados-lista','planejamento-lista','categoria-labels','semanas-lista','veiculos-lista','diarios-lista','usuarios-lista','checkins-lista','meta-config','demandas-lista','plan-acesso','colaboradores-lista','ausencias-lista','ocorrencias-lista','habilidades-lista','gestao-escala','bate-volta-lista','checklists-troca','metas-categoria'];
+    var SK_ALL = ['chamados-lista','planejamento-lista','categoria-labels','semanas-lista','veiculos-lista','diarios-lista','usuarios-lista','checkins-lista','meta-config','demandas-lista','plan-acesso','colaboradores-lista','ausencias-lista','ocorrencias-lista','habilidades-lista','gestao-escala','bate-volta-lista','checklists-troca','metas-categoria','painel-demandas'];
     var enviados = 0;
     for(var ki=0; ki<SK_ALL.length; ki++){
       var k = SK_ALL[ki];
@@ -800,6 +801,7 @@ async function init(){
   state.metaConfig = mc ? JSON.parse(mc) : {};
   var dm = await storageGet('demandas-lista', true);
   state.demandas = dm ? JSON.parse(dm) : [];
+  try{ var dmr = await dmGetRaw(); if(dmr.ok){ state.dmLista = dmr.lista; state.dmUi.carregou = true; } }catch(_){}
 
   /* ── Escala de fins de semana (força tarefa) ── */
   var ge = await storageGet('gestao-escala', true);
@@ -1102,6 +1104,7 @@ window.__sincronizar = async function(silent){
   aplicarCidadesExtras();
   var dm2 = await storageGet('demandas-lista', true);
   if(dm2) state.demandas = JSON.parse(dm2);
+  try{ var dmr2 = await dmGetRaw(); if(dmr2.ok){ state.dmLista = dmr2.lista; state.dmUi.carregou = true; } }catch(_){}
   if(us){ state.usuarios = JSON.parse(us);
     // atualiza sessão se o usuário foi aprovado/revogado
     if(state.sessao){
@@ -3104,6 +3107,287 @@ if(sb){
   }, 25000);
 }
 
+/* ===================================================================
+   📌 PAINEL DE DEMANDAS — movimentações, folgas do dia e manutenções
+   Os dados ficam em 'painel-demandas' (mesma lista que a página pública demandas.html grava).
+=================================================================== */
+var DM_TIPOS = {
+  movimentacao:{ic:'🚚', lb:'Movimentação de veículo', plural:'Movimentações pendentes'},
+  folga:{ic:'🏖️', lb:'Folga do dia', plural:'Folgas do dia'},
+  manutencao:{ic:'🔧', lb:'Manutenção', plural:'Manutenções prioritárias'}
+};
+var DM_TIPOS_FOLGA = ['Folga obrigatória (7º dia)','Folga compensatória (banco de horas)','Outra'];
+function dmAutor(){ return state.perfil ? state.perfil.nome : (state.sessao ? state.sessao.nome : '—'); }
+/* leitura que distingue "não existe" de "falhou" — nunca regrava a lista achando que estava vazia */
+function dmGetRaw(){
+  return new Promise(function(resolve){
+    if(!supabaseConfigured()){ resolve({ok:false,lista:[]}); return; }
+    try{
+      var xhr=new XMLHttpRequest();
+      xhr.open('GET',SUPA_URL+'/rest/v1/kv_store?key=eq.painel-demandas&select=value&limit=1',true);
+      xhr.setRequestHeader('apikey',SUPA_KEY); xhr.setRequestHeader('Authorization','Bearer '+SUPA_KEY);
+      xhr.timeout=15000;
+      xhr.onload=function(){
+        if(xhr.status<200||xhr.status>=300){ resolve({ok:false,lista:[]}); return; }
+        try{
+          var d=JSON.parse(xhr.responseText); var raw=(d&&d[0])?d[0].value:null;
+          if(!raw){ resolve({ok:true,lista:[]}); return; }
+          var a=JSON.parse(raw); resolve(Array.isArray(a)?{ok:true,lista:a}:{ok:false,lista:[]});
+        }catch(_){ resolve({ok:false,lista:[]}); }
+      };
+      xhr.onerror=xhr.ontimeout=function(){ resolve({ok:false,lista:[]}); };
+      xhr.send();
+    }catch(e){ resolve({ok:false,lista:[]}); }
+  });
+}
+/* aplica a mudança sobre a versão MAIS RECENTE do banco */
+async function dmMutar(fn){
+  var r = await dmGetRaw();
+  if(!r.ok){ showToast('❌ Sem conexão com o banco. Nada foi alterado.'); return false; }
+  fn(r.lista);
+  var w = await _xhrSet('painel-demandas', JSON.stringify(r.lista));
+  if(!w.ok){ showToast('❌ Não foi possível salvar. Tente de novo.'); return false; }
+  state.dmLista = r.lista; state.dmUi.carregou = true;
+  return true;
+}
+function dmAtraso(d, hoje){
+  if(!d || d.status==='Resolvida' || !d.prazo || d.prazo>=hoje) return 0;
+  return diasEntreISO(d.prazo, hoje) || 0;
+}
+function dmPeso(p){ return p==='Urgente'?0:(p==='Alta'?1:2); }
+function dmOrdena(a,b){
+  var h=hojeLocal(), la=dmAtraso(a,h)>0?0:1, lb=dmAtraso(b,h)>0?0:1;
+  if(la!==lb) return la-lb;
+  if(dmPeso(a.prioridade)!==dmPeso(b.prioridade)) return dmPeso(a.prioridade)-dmPeso(b.prioridade);
+  return String(a.prazo||'').localeCompare(String(b.prazo||'')) || String(a.criadoEm||'').localeCompare(String(b.criadoEm||''));
+}
+function dmAbertas(){ return (state.dmLista||[]).filter(function(d){ return d.status!=='Resolvida'; }); }
+function dmAtrasadas(){ var h=hojeLocal(); return dmAbertas().filter(function(d){ return dmAtraso(d,h)>0; }).sort(dmOrdena); }
+function dmDoDia(){ var h=hojeLocal(); return dmAbertas().filter(function(d){ return d.prazo===h; }).sort(dmOrdena); }
+function dmFmtDH(iso){ if(!iso) return ''; var d=new Date(iso); if(isNaN(d)) return ''; return d.toLocaleDateString('pt-BR',{day:'2-digit',month:'2-digit'})+' '+d.toLocaleTimeString('pt-BR',{hour:'2-digit',minute:'2-digit'}); }
+function dmFmtData(iso){ return iso ? dataParaDisplay(String(iso).slice(0,10)) : '—'; }
+function dmLinkPublico(){ return location.origin + '/demandas.html'; }
+function dmTelDe(nome){
+  var n = nomeSemAcento(nome);
+  var col = (state.colaboradores||[]).filter(function(c){ return nomeSemAcento(c.nome)===n && c.telefone; })[0];
+  if(!col) return '';
+  var t = String(col.telefone).replace(/\D/g,''); if(t.length<10) return '';
+  return t.length<=11 ? '55'+t : t;
+}
+function dmPrimeiro(n){ return String(n||'').trim().split(/\s+/)[0]||''; }
+function dmMsgCobranca(d){
+  var n = dmAtraso(d, hojeLocal());
+  return 'Olá, '+dmPrimeiro(d.responsavel)+'! 📌 A demanda "'+d.titulo+'"'+(d.cidade?' ('+d.cidade+')':'')+' está '+
+    (n>0 ? 'sem solução há '+n+' dia'+(n>1?'s':'')+' (prazo era '+dmFmtData(d.prazo)+')' : 'pendente (prazo '+dmFmtData(d.prazo)+')')+
+    '. Pode me atualizar o que foi feito ou o que está travando?\n'+dmLinkPublico();
+}
+function dmResumoTexto(lista){
+  var por = {}; lista.forEach(function(d){ (por[d.responsavel||'Sem responsável'] = por[d.responsavel||'Sem responsável'] || []).push(d); });
+  var h = hojeLocal(), t = '📌 *PENDÊNCIAS NÃO RESOLVIDAS* — '+dataParaDisplay(h)+'\n';
+  Object.keys(por).sort().forEach(function(nome){
+    t += '\n👤 *'+nome+'* ('+por[nome].length+')\n';
+    por[nome].forEach(function(d){ var n=dmAtraso(d,h); t += ' • '+d.titulo+(d.cidade?' ('+d.cidade+')':'')+(n>0?' — '+n+' dia'+(n>1?'s':'')+' de atraso':' — prazo hoje')+'\n'; });
+  });
+  return t + '\nPor favor, atualizem no painel: '+dmLinkPublico();
+}
+function dmResponsaveis(){
+  var nomes = [];
+  (state.colaboradores||[]).forEach(function(c){ if(c.nome && c.status!=='Inativo' && c.status!=='Desligado') nomes.push(c.nome); });
+  (state.usuarios||[]).forEach(function(u){ if(u.nome && u.status==='aprovado') nomes.push(u.nome); });
+  return nomes.filter(function(v,i,a){ return a.indexOf(v)===i; }).sort(function(a,b){ return a.localeCompare(b,'pt-BR'); });
+}
+function dmCardHtml(d, hoje){
+  var n = dmAtraso(d, hoje), t = DM_TIPOS[d.tipo] || {ic:'📌', lb:d.tipo};
+  var cor = d.prioridade==='Urgente' ? 'var(--red)' : d.prioridade==='Alta' ? 'var(--amber)' : 'var(--green)';
+  var h = '<div style="background:'+(n>0?'#FFF0F0':'#fff')+';border:1px solid '+(n>0?'#FFBBBB':'var(--line)')+';border-left:5px solid '+cor+';border-radius:10px;padding:10px 12px;margin-bottom:8px;">'+
+    '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:flex-start;"><div style="font-weight:700;font-size:13px;flex:1;min-width:160px;">'+t.ic+' '+esc(d.titulo)+'</div>'+
+    '<span class="pill '+(d.prioridade==='Urgente'?'red':d.prioridade==='Alta'?'amber':'green')+'">'+esc(d.prioridade||'Normal')+'</span>'+
+    '<span class="pill '+(d.status==='Em andamento'?'teal':'gray')+'">'+esc(d.status)+'</span></div>'+
+    '<div style="font-size:12px;color:var(--ink-soft);margin-top:4px;line-height:1.5;"><b style="color:var(--ink);">👤 '+esc(d.responsavel)+'</b>'+(d.cidade?' · 📍 '+esc(d.cidade):'')+' · 📅 prazo '+dmFmtData(d.prazo)+
+    '<br>Aberta por '+esc(d.solicitante||'—')+' em '+dmFmtDH(d.criadoEm)+(d.detalhes?'<br>📝 '+esc(d.detalhes):'')+
+    (d.tipo==='movimentacao'&&(d.veiculo||d.origem||d.destino)?'<br>🚐 '+esc(d.veiculo||'')+' · '+esc(d.origem||'?')+' → '+esc(d.destino||'?'):'')+
+    (d.tipo==='folga'&&(d.tipoFolga||d.cobertura)?'<br>'+esc(d.tipoFolga||'')+(d.cobertura?' · cobertura: '+esc(d.cobertura):''):'')+
+    (d.tipo==='manutencao'&&d.veiculo?'<br>🚐 '+esc(d.veiculo):'')+'</div>';
+  if(n>0) h += '<div style="margin-top:6px;font-size:12.5px;font-weight:700;color:var(--red);">⚠️ Não resolvida há '+n+' dia'+(n>1?'s':'')+' — cobrar '+esc(d.responsavel)+'</div>';
+  h += '<div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:8px;">'+
+    (d.status!=='Em andamento'?'<button class="btn btn-ghost" style="padding:5px 10px;font-size:12px;" onclick="window.__dmStatus(\''+d.id+'\',\'Em andamento\')">▶ Em andamento</button>':'')+
+    '<button class="btn btn-primary" style="padding:5px 10px;font-size:12px;" onclick="window.__dmAcao(\''+d.id+'\',\'resolver\')">✅ Resolver</button>'+
+    '<button class="btn btn-ghost" style="padding:5px 10px;font-size:12px;" onclick="window.__dmCobrar(\''+d.id+'\')">📲 Cobrar</button>'+
+    '<button class="btn btn-ghost" style="padding:5px 10px;font-size:12px;" onclick="window.__dmAcao(\''+d.id+'\',\'comentar\')">💬 Comentar</button>'+
+    '<button class="btn btn-ghost" style="padding:5px 10px;font-size:12px;" onclick="window.__dmAcao(\''+d.id+'\',\'trocar\')">🔁 Trocar responsável</button>'+
+    ((state.sessao&&state.sessao.isAdmin)?'<button class="btn btn-ghost" style="padding:5px 10px;font-size:12px;color:var(--red);" onclick="window.__dmExcluir(\''+d.id+'\')">🗑</button>':'')+'</div>';
+  var ac = state.dmUi.acao;
+  if(ac && ac.id===d.id){
+    h += '<div style="margin-top:8px;background:var(--bg,#F7F7F2);border:1px solid var(--line);border-radius:8px;padding:8px;">';
+    if(ac.kind==='trocar'){
+      h += '<label style="font-size:12px;font-weight:600;">Novo responsável<select id="dm-acao-resp" style="display:block;width:100%;margin-top:3px;">'+dmResponsaveis().map(function(n2){ return '<option'+(n2===d.responsavel?' selected':'')+'>'+esc(n2)+'</option>'; }).join('')+'</select></label>';
+    } else {
+      h += '<label style="font-size:12px;font-weight:600;">'+(ac.kind==='resolver'?'O que foi feito para resolver? *':'Comentário *')+
+        '<textarea id="dm-acao-txt" style="display:block;width:100%;min-height:56px;margin-top:3px;"></textarea></label>';
+    }
+    h += '<div style="display:flex;gap:6px;margin-top:6px;"><button class="btn btn-primary" style="padding:5px 12px;font-size:12px;" onclick="window.__dmConfirmar()">Confirmar</button><button class="btn btn-ghost" style="padding:5px 12px;font-size:12px;" onclick="window.__dmAcao(null)">Cancelar</button></div></div>';
+  }
+  if((d.historico||[]).length){
+    h += '<div style="margin-top:7px;font-size:11px;color:var(--ink-soft);border-top:1px dashed var(--line);padding-top:5px;">'+
+      d.historico.slice(-3).map(function(x){ return '<div>• '+dmFmtDH(x.em)+' — <b>'+esc(x.por||'—')+'</b>: '+esc(x.acao)+(x.nota?' — '+esc(x.nota):'')+'</div>'; }).join('')+'</div>';
+  }
+  return h + '</div>';
+}
+function dmFormHtml(){
+  var tipo = state.dmUi.tipoNovo, hoje = hojeLocal();
+  var cidades = TODAS_CIDADES.slice().sort(function(a,b){ return a.localeCompare(b,'pt-BR'); });
+  var optC = '<option value="">Selecione…</option>'+cidades.map(function(c){ return '<option>'+esc(c)+'</option>'; }).join('');
+  var inp = 'style="display:block;width:100%;margin-top:3px;"';
+  var h = '<div class="card" style="margin-bottom:14px;"><div class="section-title" style="margin-bottom:8px;">➕ Nova demanda</div>'+
+    '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;">'+Object.keys(DM_TIPOS).map(function(k){
+      return '<button class="btn '+(tipo===k?'btn-primary':'btn-ghost')+'" style="padding:6px 12px;font-size:12.5px;" onclick="window.__dmTipo(\''+k+'\')">'+DM_TIPOS[k].ic+' '+esc(DM_TIPOS[k].lb)+'</button>'; }).join('')+'</div>'+
+    '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px;">';
+  if(tipo==='movimentacao'){
+    h += '<label style="font-size:12px;font-weight:600;">Veículo *<input id="dm-veic" list="dm-dl-veic" '+inp+'></label>'+
+         '<label style="font-size:12px;font-weight:600;">Origem<select id="dm-orig" '+inp+'>'+optC+'</select></label>'+
+         '<label style="font-size:12px;font-weight:600;">Destino *<select id="dm-dest" '+inp+'>'+optC+'</select></label>';
+  } else if(tipo==='folga'){
+    h += '<label style="font-size:12px;font-weight:600;">Colaborador *<input id="dm-colab" list="dm-dl-pess" '+inp+'></label>'+
+         '<label style="font-size:12px;font-weight:600;">Data da folga *<input id="dm-dfolga" type="date" value="'+hoje+'" '+inp+'></label>'+
+         '<label style="font-size:12px;font-weight:600;">Tipo<select id="dm-tfolga" '+inp+'>'+DM_TIPOS_FOLGA.map(function(t){ return '<option>'+esc(t)+'</option>'; }).join('')+'</select></label>'+
+         '<label style="font-size:12px;font-weight:600;">Cidade<select id="dm-cid" '+inp+'>'+optC+'</select></label>'+
+         '<label style="font-size:12px;font-weight:600;">Quem cobre<input id="dm-cob" list="dm-dl-pess" '+inp+'></label>';
+  } else {
+    h += '<label style="font-size:12px;font-weight:600;">Veículo *<input id="dm-veic" list="dm-dl-veic" '+inp+'></label>'+
+         '<label style="font-size:12px;font-weight:600;">Problema / serviço *<input id="dm-prob" '+inp+'></label>'+
+         '<label style="font-size:12px;font-weight:600;">Cidade<select id="dm-cid" '+inp+'>'+optC+'</select></label>';
+  }
+  h += '<label style="font-size:12px;font-weight:600;">👤 Responsável *<select id="dm-resp" '+inp+'><option value="">Selecione…</option>'+dmResponsaveis().map(function(n){ return '<option>'+esc(n)+'</option>'; }).join('')+'<option value="__outro">✍️ Outro (digitar)</option></select>'+
+       '<input id="dm-resp-txt" placeholder="Nome do responsável" style="display:none;width:100%;margin-top:4px;"></label>'+
+       '<label style="font-size:12px;font-weight:600;">Prioridade<select id="dm-prio" '+inp+'><option'+(tipo==='manutencao'?'':' selected')+'>Normal</option><option'+(tipo==='manutencao'?' selected':'')+'>Alta</option><option>Urgente</option></select></label>'+
+       '<label style="font-size:12px;font-weight:600;">Prazo<input id="dm-prazo" type="date" value="'+hoje+'" '+inp+'></label></div>'+
+       '<label style="font-size:12px;font-weight:600;display:block;margin-top:10px;">Detalhes<textarea id="dm-det" style="display:block;width:100%;min-height:52px;margin-top:3px;"></textarea></label>'+
+       '<div style="margin-top:10px;"><button class="btn btn-primary" onclick="window.__dmSalvarNova()">📌 Abrir demanda</button> <button class="btn btn-ghost" onclick="window.__dmToggleForm()">Fechar</button></div>'+
+       '<datalist id="dm-dl-veic">'+(state.veiculos||[]).filter(function(v){return v.ativo!==false;}).map(function(v){ return '<option value="'+esc(v.nome)+'">'; }).join('')+'</datalist>'+
+       '<datalist id="dm-dl-pess">'+dmResponsaveis().map(function(n){ return '<option value="'+esc(n)+'">'; }).join('')+'</datalist></div>';
+  return h;
+}
+function renderDemandasTab(){
+  var el = document.getElementById('tabContent'); if(!el) return;
+  var hoje = hojeLocal(), abertas = dmAbertas(), atr = dmAtrasadas(), doDia = dmDoDia();
+  var resolv = (state.dmLista||[]).filter(function(d){ return d.status==='Resolvida'; }).sort(function(a,b){ return String(b.resolvidoEm||'').localeCompare(String(a.resolvidoEm||'')); });
+  var resolvHoje = resolv.filter(function(d){ return String(d.resolvidoEm||'').slice(0,10)===hoje || (d.resolvidoEm && new Date(d.resolvidoEm).toLocaleDateString('sv-SE')===hoje); }).length;
+  var h = '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;"><div class="section-title" style="margin:0;">📌 Painel de Demandas</div>'+
+    '<div style="display:flex;gap:6px;"><button class="btn btn-ghost" onclick="window.__dmRecarregar()">↻ Atualizar</button><button class="btn btn-primary" onclick="window.__dmToggleForm()">➕ Nova demanda</button></div></div>';
+  h += '<div class="card" style="margin-bottom:12px;"><div style="font-size:12.5px;font-weight:700;margin-bottom:6px;">🔗 Link para compartilhar com a equipe</div>'+
+    '<div style="display:flex;gap:6px;flex-wrap:wrap;"><input id="dm-link" readonly value="'+esc(dmLinkPublico())+'" style="flex:1;min-width:220px;" onclick="this.select()">'+
+    '<button class="btn btn-ghost" onclick="window.__dmCopiar(\'link\')">📋 Copiar link</button><a class="btn btn-ghost" href="'+esc(dmLinkPublico())+'" target="_blank" rel="noopener" style="text-decoration:none;">Abrir ↗</a></div>'+
+    '<div style="font-size:11.5px;color:var(--ink-soft);margin-top:6px;">Quem tem o link abre, atualiza e resolve demandas pelo celular, sem senha. Tudo aparece aqui automaticamente (use ↻ Atualizar).</div></div>';
+  if(!state.dmUi.carregou) h += '<div class="alert-banner" style="background:var(--amber-soft);border-color:#E8C98A;color:var(--amber-dk);">⚠️ Não consegui ler as demandas do banco agora. Clique em ↻ Atualizar.</div>';
+  h += '<div class="kpi-tatic-grid" style="margin-bottom:12px;">'+
+    '<div class="kpi-tatic '+(atr.length?'vermelho':'verde')+'"><div class="num">'+atr.length+'</div><div class="lbl">Não resolvidas (cobrar)</div></div>'+
+    '<div class="kpi-tatic '+(doDia.length?'amarelo':'verde')+'"><div class="num">'+doDia.length+'</div><div class="lbl">Prazo hoje</div></div>'+
+    '<div class="kpi-tatic"><div class="num">'+abertas.length+'</div><div class="lbl">Abertas no total</div></div>'+
+    '<div class="kpi-tatic verde"><div class="num">'+resolvHoje+'</div><div class="lbl">Resolvidas hoje</div></div></div>';
+  if(state.dmUi.aberto) h += dmFormHtml();
+  /* cobrança do dia seguinte */
+  h += '<div class="card" style="margin-bottom:14px;border:1px solid '+(atr.length?'#FFBBBB':'var(--line)')+';"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px;"><div class="section-title" style="margin:0;">⚠️ Cobrança — não resolvidas de dias anteriores ('+atr.length+')</div>'+
+    (atr.length?'<button class="btn btn-ghost" onclick="window.__dmCopiar(\'resumo\')">📋 Copiar resumo p/ WhatsApp</button>':'')+'</div>';
+  if(!atr.length) h += '<div style="font-size:12.5px;color:var(--ink-soft);">Nenhuma pendência de dias anteriores. 🎉</div>';
+  else {
+    var por = {}; atr.forEach(function(d){ (por[d.responsavel||'Sem responsável'] = por[d.responsavel||'Sem responsável'] || []).push(d); });
+    Object.keys(por).sort().forEach(function(nome){
+      h += '<div style="font-weight:700;font-size:12.5px;margin:8px 0 4px;">👤 '+esc(nome)+' <span class="pill red">'+por[nome].length+'</span></div>';
+      por[nome].forEach(function(d){ h += dmCardHtml(d, hoje); });
+    });
+  }
+  h += '</div>';
+  /* quadro de prioridades por tipo */
+  var restantes = abertas.filter(function(d){ return dmAtraso(d,hoje)<=0; }).sort(dmOrdena);
+  h += '<div class="section-title" style="margin-bottom:8px;">🎯 Quadro de prioridades</div><div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin-bottom:14px;">';
+  Object.keys(DM_TIPOS).forEach(function(k){
+    var l = restantes.filter(function(d){ return d.tipo===k; });
+    h += '<div><div style="font-weight:700;font-size:13px;margin-bottom:6px;">'+DM_TIPOS[k].ic+' '+esc(DM_TIPOS[k].plural)+' <span class="pill gray">'+l.length+'</span></div>'+
+      (l.length ? l.map(function(d){ return dmCardHtml(d,hoje); }).join('') : '<div style="font-size:12px;color:var(--ink-soft);">Nada pendente.</div>')+'</div>';
+  });
+  h += '</div>';
+  h += '<details class="card"><summary style="cursor:pointer;font-weight:700;font-size:13px;">✅ Resolvidas recentemente ('+resolv.length+')</summary><div style="margin-top:8px;">'+
+    (resolv.length ? resolv.slice(0,40).map(function(d){ var t=DM_TIPOS[d.tipo]||{ic:'📌'};
+      return '<div style="border-bottom:1px solid var(--line);padding:6px 0;font-size:12.5px;"><b>'+t.ic+' '+esc(d.titulo)+'</b> <span class="pill green">Resolvida</span><div style="color:var(--ink-soft);font-size:11.5px;">👤 '+esc(d.responsavel)+' · resolvida por '+esc(d.resolvidoPor||'—')+' em '+dmFmtDH(d.resolvidoEm)+'<br>🛠 '+esc(d.solucao||'—')+'</div>'+
+        '<button class="btn btn-ghost" style="padding:3px 9px;font-size:11.5px;margin-top:3px;" onclick="window.__dmStatus(\''+d.id+'\',\'Aberta\')">↩ Reabrir</button></div>'; }).join('') : '<div style="font-size:12px;color:var(--ink-soft);">Nada resolvido ainda.</div>')+'</div></details>';
+  el.innerHTML = h;
+  var sel = document.getElementById('dm-resp');
+  if(sel) sel.addEventListener('change', function(){ var t=document.getElementById('dm-resp-txt'); if(t) t.style.display = (sel.value==='__outro')?'block':'none'; });
+  var df = document.getElementById('dm-dfolga'), pz = document.getElementById('dm-prazo');
+  if(df && pz) df.addEventListener('change', function(){ pz.value = df.value; });
+}
+window.__dmRecarregar = async function(){
+  var r = await dmGetRaw();
+  if(r.ok){ state.dmLista = r.lista; state.dmUi.carregou = true; showToast('Demandas atualizadas.'); }
+  else showToast('⚠️ Sem conexão com o banco.');
+  if(state.activeTab==='demandas') renderDemandasTab();
+};
+window.__dmToggleForm = function(){ state.dmUi.aberto = !state.dmUi.aberto; renderDemandasTab(); };
+window.__dmTipo = function(t){ state.dmUi.tipoNovo = t; renderDemandasTab(); };
+window.__dmAcao = function(id, kind){ state.dmUi.acao = id ? {id:id, kind:kind} : null; renderDemandasTab(); };
+window.__dmCopiar = function(oque){
+  var txt = oque==='link' ? dmLinkPublico() : dmResumoTexto(dmAtrasadas());
+  var ok = function(){ showToast('📋 Copiado.'); };
+  if(navigator.clipboard && navigator.clipboard.writeText){ navigator.clipboard.writeText(txt).then(ok, function(){ window.prompt('Copie o texto:', txt); }); }
+  else window.prompt('Copie o texto:', txt);
+};
+window.__dmCobrar = async function(id){
+  var d = (state.dmLista||[]).filter(function(x){ return x.id===id; })[0]; if(!d) return;
+  var tel = dmTelDe(d.responsavel);
+  if(!tel) showToast('Sem telefone cadastrado para '+d.responsavel+' — escolha o contato no WhatsApp.');
+  window.open('https://wa.me/'+tel+'?text='+encodeURIComponent(dmMsgCobranca(d)), '_blank');
+  await dmMutar(function(l){ var x=l.filter(function(y){ return y.id===id; })[0]; if(!x) return; var agora=new Date().toISOString();
+    x.cobrancas=(x.cobrancas||0)+1; x.atualizadoEm=agora; (x.historico=x.historico||[]).push({em:agora, por:dmAutor(), acao:'Cobrança enviada a '+x.responsavel}); });
+  if(state.activeTab==='demandas') renderDemandasTab();
+};
+window.__dmStatus = async function(id, status){
+  var ok = await dmMutar(function(l){ var d=l.filter(function(x){ return x.id===id; })[0]; if(!d) return; var agora=new Date().toISOString();
+    d.status=status; d.atualizadoEm=agora; if(status==='Aberta'){ delete d.resolvidoEm; delete d.resolvidoPor; }
+    (d.historico=d.historico||[]).push({em:agora, por:dmAutor(), acao: status==='Aberta'?'Reaberta':'Marcada como '+status.toLowerCase()}); });
+  if(ok){ showToast('Atualizado.'); if(state.activeTab==='demandas') renderDemandasTab(); }
+};
+window.__dmConfirmar = async function(){
+  var ac = state.dmUi.acao; if(!ac) return;
+  var txt = (document.getElementById('dm-acao-txt')||{}).value; txt = (txt||'').trim();
+  var novoResp = (document.getElementById('dm-acao-resp')||{}).value;
+  if(ac.kind!=='trocar' && txt.length<3){ showToast('Escreva o texto.'); return; }
+  var ok = await dmMutar(function(l){ var d=l.filter(function(x){ return x.id===ac.id; })[0]; if(!d) return; var agora=new Date().toISOString();
+    d.atualizadoEm=agora; d.historico=d.historico||[];
+    if(ac.kind==='resolver'){ d.status='Resolvida'; d.resolvidoEm=agora; d.resolvidoPor=dmAutor(); d.solucao=txt; d.historico.push({em:agora, por:dmAutor(), acao:'Resolvida', nota:txt}); }
+    else if(ac.kind==='comentar'){ d.historico.push({em:agora, por:dmAutor(), acao:'Comentário', nota:txt}); }
+    else if(ac.kind==='trocar' && novoResp){ d.historico.push({em:agora, por:dmAutor(), acao:'Responsável alterado: '+d.responsavel+' → '+novoResp}); d.responsavel=novoResp; } });
+  if(ok){ state.dmUi.acao = null; showToast('Salvo.'); renderDemandasTab(); }
+};
+window.__dmExcluir = async function(id){
+  if(!(state.sessao && state.sessao.isAdmin)){ showToast('Somente o administrador pode excluir.'); return; }
+  if(!confirm('Excluir esta demanda definitivamente?')) return;
+  var ok = await dmMutar(function(l){ var i=l.findIndex(function(x){ return x.id===id; }); if(i>-1) l.splice(i,1); });
+  if(ok){ showToast('🗑 Demanda excluída.'); renderDemandasTab(); }
+};
+window.__dmSalvarNova = async function(){
+  var g = function(id){ var x=document.getElementById(id); return x ? String(x.value||'').trim() : ''; };
+  var tipo = state.dmUi.tipoNovo, resp = g('dm-resp'); if(resp==='__outro') resp = g('dm-resp-txt');
+  if(!resp){ showToast('Informe o RESPONSÁVEL pela demanda.'); return; }
+  var f = {tipo:tipo};
+  if(tipo==='movimentacao'){ f.veiculo=g('dm-veic'); f.origem=g('dm-orig'); f.destino=g('dm-dest'); f.cidade=f.destino;
+    if(!f.veiculo||!f.destino){ showToast('Informe veículo e destino.'); return; }
+    f.titulo='Mover '+f.veiculo+': '+(f.origem||'?')+' → '+f.destino; }
+  else if(tipo==='folga'){ f.colaborador=g('dm-colab'); f.dataFolga=g('dm-dfolga'); f.tipoFolga=g('dm-tfolga'); f.cobertura=g('dm-cob'); f.cidade=g('dm-cid');
+    if(!f.colaborador||!f.dataFolga){ showToast('Informe colaborador e data da folga.'); return; }
+    f.titulo='Folga — '+f.colaborador+' ('+dmFmtData(f.dataFolga).slice(0,5)+')'; }
+  else { f.veiculo=g('dm-veic'); f.problema=g('dm-prob'); f.cidade=g('dm-cid');
+    if(!f.veiculo||!f.problema){ showToast('Informe veículo e problema.'); return; }
+    f.titulo='Manutenção — '+f.veiculo+': '+f.problema; }
+  var agora = new Date().toISOString();
+  var d = Object.assign({}, f, {
+    id:'DM'+Date.now().toString(36).toUpperCase()+Math.random().toString(36).slice(2,5).toUpperCase(),
+    detalhes:g('dm-det'), prioridade:g('dm-prio')||'Normal', responsavel:resp, solicitante:dmAutor(),
+    criadoEm:agora, prazo:g('dm-prazo')||hojeLocal(), status:'Aberta', atualizadoEm:agora,
+    historico:[{em:agora, por:dmAutor(), acao:'Demanda aberta — responsável: '+resp}] });
+  var ok = await dmMutar(function(l){ l.push(d); });
+  if(ok){ state.dmUi.aberto = false; showToast('✅ Demanda aberta. Responsável: '+resp); renderDemandasTab(); }
+};
+
 /* ---------------- nav ---------------- */
 var TABS = [
   {id:'overview',     label:'Visão geral'},
@@ -3115,6 +3399,7 @@ var TABS = [
   {id:'veiculos',     label:'Veículos'},
   {id:'relatorio',    label:'📊 Relatório'},
   {id:'manutencao',   label:'🔧 Manutenção'},
+  {id:'demandas',     label:'📌 Demandas'},
   {id:'gestao',       label:'📋 Gestão', adminOnly: true},
   {id:'admin',        label:'👥 Usuários', adminOnly: true}
 ];
@@ -3148,6 +3433,7 @@ function setTab(id){
   else if(id==='veiculos')     renderVeiculosTab();
   else if(id==='relatorio')    renderRelatorioTab();
   else if(id==='manutencao')   renderManutencaoTab();
+  else if(id==='demandas')     renderDemandasTab();
   else if(id==='gestao')       renderGestaoTab();
   else if(id==='admin')        renderAdminTab();
 }
@@ -3751,6 +4037,17 @@ function renderOverviewCore(){
       c7.slice(0,5).map(function(x){ return esc(x.c.nome)+' ('+(x.mais?'14+':x.seq)+' dias)'; }).join(' | ')+(c7.length>5?' …':'')+'</div></div><button class="x" onclick="window.__ir7dia()">ver controle</button></div></div>';
   }
 
+  /* 📌 painel de demandas: não resolvidas de dias anteriores e prazo de hoje */
+  var dmAtrOv = dmAtrasadas(), dmHojeOv = dmDoDia();
+  if(dmAtrOv.length){
+    html += '<div class="alert-banner" style="background:var(--red-soft);border-color:#E8B6AC;color:var(--red);">📌 <div><b>'+dmAtrOv.length+' demanda(s) NÃO resolvida(s) de dias anteriores — cobrar o responsável.</b><div style="font-weight:400;margin-top:2px;">'+
+      dmAtrOv.slice(0,4).map(function(d){ return esc(d.titulo)+' — '+esc(d.responsavel)+' ('+dmAtraso(d,hoje)+'d)'; }).join(' · ')+(dmAtrOv.length>4?' · +'+(dmAtrOv.length-4):'')+'</div></div><button class="x" onclick="window.__setTab(\'demandas\')">cobrar</button></div>';
+  }
+  if(dmHojeOv.length){
+    html += '<div class="alert-banner" style="background:var(--amber-soft);border-color:#E8C98A;color:var(--amber-dk);margin-top:6px;">📅 <div><b>'+dmHojeOv.length+' demanda(s) com prazo hoje.</b><div style="font-weight:400;margin-top:2px;">'+
+      dmHojeOv.slice(0,4).map(function(d){ return esc(d.titulo)+' — '+esc(d.responsavel); }).join(' · ')+'</div></div><button class="x" onclick="window.__setTab(\'demandas\')">ver demandas</button></div>';
+  }
+
   /* 🛠 ordens de manutenção (oficina) */
   var omT = omTodas();
   var omAtr = omT.filter(function(x){return omAtrasada(x.o);});
@@ -4204,7 +4501,7 @@ function renderOverviewCore(){
 
   /* menu lateral: agrupa as seções e calcula os contadores */
   try{
-    var nAlertas = (manutVencida.length||0)+(manutVencendo.length||0)+(manutSemData.length||0)+(demandasVencidas.length||0)+(demandasHoje2.length||0)+
+    var nAlertas = (manutVencida.length||0)+(manutVencendo.length||0)+(manutSemData.length||0)+(demandasVencidas.length||0)+(demandasHoje2.length||0)+(dmAtrOv.length||0)+(dmHojeOv.length||0)+
                    (alertasVeicCDE.length||0)+(examesSabado.length||0)+(examesDomingo.length||0)+(examesAmanha.length||0);
     var nIndisp = state.veiculos.filter(function(v){ return v.ativo!==false && v.status==='Indisponível'; }).length;
     var nCiPend = ciResumoPolos(hoje).filter(function(r){ return r.estado==='pend'; }).length;
