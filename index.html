@@ -531,7 +531,7 @@ var state = {
   filtroDiarioPatio: '',
   metaConfig: {},
   demandas: [],
-  dmLista: [], dmUi: {tipoNovo:'movimentacao', acao:null, filtro:'', aberto:false, carregou:false, editId:null, folgaDia:'', folgaCidade:'', folgaOutras:false, folgaFds:false},
+  dmLista: [], dmUi: {tipoNovo:'movimentacao', acao:null, filtro:'', aberto:false, carregou:false, editId:null, folgaDia:'', folgaCidade:'', folgaOutras:false, folgaFds:false, folgaPrev:false},
   filtroPrioDemanda: 'Todas',
   checklistsTroca: [],
   metasCateg: {}
@@ -3290,11 +3290,16 @@ var DM_FOLGA_TIPOS = ['Folga','Folga compensatória'];
 function dmAtivo(c){ return c.status!=='Inativo' && c.status!=='Desligado'; }
 function dmFolgasDoDia(iso){
   var porId = {}; (state.colaboradores||[]).forEach(function(c){ porId[c.id]=c; });
-  var folgas = {}, outras = [], ja = {};
+  var folgas = {}, prev = {}, outras = [], ja = {};
   (state.ausencias||[]).forEach(function(a){
     if(!(a.inicio<=iso && (a.fim||a.inicio)>=iso)) return;
     var c = porId[a.colaboradorId]; if(!c || !dmAtivo(c)) return;
-    if(DM_FOLGA_TIPOS.indexOf(a.tipo)>-1){ (folgas[c.id] = folgas[c.id] || {c:c, tipos:[]}).tipos.push(a.tipo); ja[c.id]=1; }
+    if(DM_FOLGA_TIPOS.indexOf(a.tipo)>-1){
+      /* folga gerada pela escala automática = PREVISTA (a folga só vale quando é lançada no dia) */
+      if(a.origem==='escala-auto'){ (prev[c.id] = prev[c.id] || {c:c, tipos:[]}).tipos.push(a.tipo); }
+      else (folgas[c.id] = folgas[c.id] || {c:c, tipos:[]}).tipos.push(a.tipo);
+      ja[c.id]=1;
+    }
     else { outras.push({c:c, tipo:a.tipo}); ja[c.id]=1; }
   });
   var dow = sfDow(iso), fds = [], semLista = [];
@@ -3309,20 +3314,22 @@ function dmFolgasDoDia(iso){
       (state.colaboradores||[]).forEach(function(c){ if(dmAtivo(c) && c.cidade===cid && !ja[c.id] && nomes.indexOf(nomeSemAcento(c.nome))<0) fds.push(c); });
     });
   }
-  return {folgas:Object.keys(folgas).map(function(k){ return folgas[k]; }), fds:fds, outras:outras, semLista:semLista, dow:dow};
+  Object.keys(prev).forEach(function(k){ if(folgas[k]) delete prev[k]; });
+  return {folgas:Object.keys(folgas).map(function(k){ return folgas[k]; }), previstas:Object.keys(prev).map(function(k){ return prev[k]; }), fds:fds, outras:outras, semLista:semLista, dow:dow};
 }
 function dmFolgasHtml(){
   var u = state.dmUi, iso = u.folgaDia || hojeLocal(), r = dmFolgasDoDia(iso);
   var okC = function(c){ return !u.folgaCidade || c.cidade===u.folgaCidade; };
   var srt = function(a,b){ return a.localeCompare(b,'pt-BR'); };
   var cids = (state.colaboradores||[]).filter(dmAtivo).map(function(c){ return c.cidade; }).filter(function(x,i,a){ return x && a.indexOf(x)===i; }).sort(srt);
-  var folgas = r.folgas.filter(function(x){ return okC(x.c); }), fds = r.fds.filter(okC), outras = r.outras.filter(function(x){ return okC(x.c); });
+  var folgas = r.folgas.filter(function(x){ return okC(x.c); }), fds = r.fds.filter(okC), outras = r.outras.filter(function(x){ return okC(x.c); }), previstas = r.previstas.filter(function(x){ return okC(x.c); });
   var h = '<div class="card" style="margin-bottom:14px;"><div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;"><div class="section-title" style="margin:0;">🏖️ Quem está de folga — '+DM_DIAS_SEM[r.dow]+', '+dataParaDisplay(iso)+' ('+folgas.length+')</div>'+
     '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;"><button class="btn btn-ghost" onclick="window.__dmFolgaNav(-1)">◀</button><input type="date" id="dm-fdia" value="'+esc(iso)+'" onchange="window.__dmFolgaSet(this.value)"><button class="btn btn-ghost" onclick="window.__dmFolgaNav(1)">▶</button><button class="btn btn-ghost" onclick="window.__dmFolgaSet(\''+hojeLocal()+'\')">Hoje</button>'+
     '<select id="dm-fcid" onchange="window.__dmFolgaCid(this.value)"><option value="">Todas as cidades</option>'+cids.map(function(c){ return '<option'+(c===u.folgaCidade?' selected':'')+'>'+esc(c)+'</option>'; }).join('')+'</select>'+
     '<label style="font-size:12px;"><input type="checkbox" '+(u.folgaOutras?'checked':'')+' onchange="window.__dmFolgaOut(this.checked)"> incluir férias/atestados</label>'+
+    (r.previstas.length ? '<label style="font-size:12px;"><input type="checkbox" '+(u.folgaPrev?'checked':'')+' onchange="window.__dmFolgaPrev(this.checked)"> incluir folgas previstas pela escala ('+r.previstas.length+')</label>' : '')+
     ((r.dow===0||r.dow===6) ? '<label style="font-size:12px;"><input type="checkbox" '+(u.folgaFds?'checked':'')+' onchange="window.__dmFolgaFds(this.checked)"> incluir não escalados na força-tarefa</label>' : '')+'</div></div>';
-  if(!folgas.length) h += '<div style="font-size:12.5px;color:var(--ink-soft);">Nenhuma folga lançada para este dia'+(u.folgaCidade?' em '+esc(u.folgaCidade):'')+'.</div>';
+  if(!folgas.length) h += '<div style="font-size:12.5px;color:var(--ink-soft);">Nenhuma folga lançada para este dia'+(u.folgaCidade?' em '+esc(u.folgaCidade):'')+'.'+(previstas.length&&!u.folgaPrev?' <span style="color:var(--amber-dk);">Há '+previstas.length+' folga(s) apenas prevista(s) pela escala automática — não confirmadas.</span>':'')+'</div>';
   else {
     var por = {}; folgas.forEach(function(x){ (por[x.c.cidade||'Sem cidade'] = por[x.c.cidade||'Sem cidade'] || []).push(x); });
     Object.keys(por).sort(srt).forEach(function(cid){
@@ -3334,6 +3341,8 @@ function dmFolgasHtml(){
         }).join('');
     });
   }
+  if(u.folgaPrev && previstas.length) h += '<div style="font-weight:700;font-size:12.5px;margin:12px 0 3px;">🗓️ Previstas pela escala automática — ainda não confirmadas ('+previstas.length+')</div>'+
+    previstas.sort(function(a,b){ return srt(a.c.nome,b.c.nome); }).map(function(x){ return '<div style="padding:4px 0;border-top:1px solid var(--line);font-size:13px;"><b>'+esc(x.c.nome)+'</b> <span style="font-size:11.5px;color:var(--ink-soft);">'+esc(x.c.cidade||'')+'</span> <span class="pill gray">prevista</span></div>'; }).join('');
   var slVis = r.semLista.filter(function(x){ return !u.folgaCidade || x===u.folgaCidade; });
   if(u.folgaFds && fds.length) h += '<div style="font-weight:700;font-size:12.5px;margin:12px 0 3px;">📋 '+(slVis.length?'Sem lista da força-tarefa — de folga':'Não escalados na força-tarefa')+' ('+fds.length+')</div><div style="font-size:11.5px;color:var(--ink-soft);margin-bottom:3px;">Cidade que abre todos os dias: no fim de semana trabalha só quem está na lista da força-tarefa; quem não está está de folga.</div>'+
     fds.sort(function(a,b){ return srt(a.nome,b.nome); }).map(function(c){ return '<div style="padding:4px 0;border-top:1px solid var(--line);font-size:13px;"><b>'+esc(c.nome)+'</b> <span style="font-size:11.5px;color:var(--ink-soft);">'+esc(c.cidade)+'</span></div>'; }).join('');
@@ -3346,6 +3355,7 @@ window.__dmFolgaSet = function(iso){ if(!iso) return; state.dmUi.folgaDia = iso;
 window.__dmFolgaNav = function(n){ window.__dmFolgaSet(isoAddDias(state.dmUi.folgaDia || hojeLocal(), n)); };
 window.__dmFolgaCid = function(c){ state.dmUi.folgaCidade = c; renderDemandasTab(); };
 window.__dmFolgaOut = function(b){ state.dmUi.folgaOutras = !!b; renderDemandasTab(); };
+window.__dmFolgaPrev = function(b){ state.dmUi.folgaPrev = !!b; renderDemandasTab(); };
 window.__dmFolgaFds = function(b){ state.dmUi.folgaFds = !!b; renderDemandasTab(); };
 window.__dmEditar = function(id){ state.dmUi.editId = id; state.dmUi.aberto = true; state.dmUi.acao = null; var d=(state.dmLista||[]).filter(function(x){ return x.id===id; })[0]; if(d) state.dmUi.tipoNovo = d.tipo; renderDemandasTab(); var f=document.getElementById('dm-resp'); if(f&&f.scrollIntoView) f.scrollIntoView({block:'center'}); };
 function renderDemandasTab(){
@@ -5410,10 +5420,11 @@ function sfFtMapa(ini, n){
   });
   return out;
 }
-function sfAusenciaNoDia(colabId, iso){
+function sfAusenciaNoDia(colabId, iso, ignAuto){
   var r = null;
   (state.ausencias||[]).forEach(function(a){
     if(a.colaboradorId===colabId && a.inicio<=iso && (a.fim||a.inicio)>=iso){
+      if(ignAuto && a.origem==='escala-auto' && a.inicio>=ignAuto) return;   /* prevista e ainda não confirmada */
       if(SF_REST_TIPOS.indexOf(a.tipo)>-1){ if(!r || a.tipo==='Férias') r = a; }
     }
   });
@@ -5449,8 +5460,8 @@ function sfFtRoster(ini, n){
   return out;
 }
 /* célula do dia: 'T' trabalha · 'FT' força tarefa · 'X' folga/cidade fechada · 'Fe' folga lançada · 'A' outra ausência */
-function sfCelula(c, cfg, ftc, rost, d){
-  var a = sfAusenciaNoDia(c.id, d);
+function sfCelula(c, cfg, ftc, rost, d, ignAuto){
+  var a = sfAusenciaNoDia(c.id, d, ignAuto);
   if(a) return (a.tipo==='Folga'||a.tipo==='Folga compensatória') ? 'Fe' : 'A';
   if(!sfAbre(cfg.modo,d)) return ftc[d] ? 'FT' : 'X';
   var dw = sfDow(d);
@@ -5468,7 +5479,8 @@ function sfControle7(hojeIso){
   var out = [];
   ativos.forEach(function(c){
     var cfg = sfCfgCidade(c.cidade, cont[c.cidade]), ftc = ft[c.nome] || {};
-    var cel = function(d){ return sfCelula(c, cfg, ftc, rost, d); };
+    /* folga só PREVISTA pela escala automática para hoje não vale como descanso até ser lançada ("só registro a folga no dia") */
+    var cel = function(d){ return sfCelula(c, cfg, ftc, rost, d, d<=hojeIso ? hojeIso : ''); };
     var seq = 0, k;
     if(trab(cel(hojeIso))){
       seq = 1;
