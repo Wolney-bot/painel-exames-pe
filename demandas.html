@@ -100,6 +100,16 @@ var TIPOS = {
 };
 var TIPOS_FOLGA = ['Folga obrigatória (7º dia)','Folga compensatória (banco de horas)','Outra'];
 var CIDADES = ['Recife','Caruaru','Garanhuns','Petrolina','Arcoverde','Afogados da Ingazeira','Belo Jardim','Pesqueira','Araripina','Ouricuri','Salgueiro','Serra Talhada','Vitória de Santo Antão','Timbaúba','Limoeiro','Palmares','Surubim','Sta Cruz do Capibaribe'];
+var LOCAIS_TOP = ['Recife','Caruaru','Salgueiro'];
+var FOLGA_TIPOS_AUS = ['Folga','Folga compensatória'];
+var AUSENCIAS = [];   /* ausencias-lista */
+var COLABS = [];      /* colaboradores (id, nome, cidade, funcao, status) */
+var ESCALA = {};      /* gestao-escala (listas de força-tarefa) */
+var ESCALA_CFG = {};  /* meta-config.escalaCidade */
+var editId = null;    /* demanda em edição */
+var folgaDia = '';
+var folgaCidade = '';
+var folgaOutras = false;
 var PESSOAS = [];      /* [{nome, tel, cidade}] — colaboradores ativos, só para sugerir o responsável */
 var VEICULOS = [];     /* nomes/placas para sugerir */
 var lista = [];
@@ -209,15 +219,17 @@ function render(){
   var resolv=lista.filter(function(d){return d.status==='Resolvida';});
   var h='<div class="tabs">'+
     '<button class="tab'+(view==='pend'?' on':'')+'" onclick="irView(\'pend\')">📌 Pendentes ('+abertas.length+')</button>'+
-    '<button class="tab'+(view==='nova'?' on':'')+'" onclick="irView(\'nova\')">➕ Nova demanda</button>'+
+    '<button class="tab'+(view==='nova'?' on':'')+'" onclick="irView(\'nova\')">'+(editId?'✏️ Editando':'➕ Nova')+'</button>'+
+    '<button class="tab'+(view==='folgas'?' on':'')+'" onclick="irView(\'folgas\')">🏖️ Folgas</button>'+
     '<button class="tab'+(view==='resolvidas'?' on':'')+'" onclick="irView(\'resolvidas\')">✅ Resolvidas</button></div>';
-  if(view==='nova') h+=htmlNova();
+  if(view==='nova') h+=htmlNova(editId?achar(editId):null);
+  else if(view==='folgas') h+=htmlFolgas();
   else if(view==='resolvidas') h+=htmlResolvidas(resolv);
   else h+=htmlPendentes(abertas,atrasadas,hoje);
   app.innerHTML=h;
   if(view==='nova') ajustaForm();
 }
-function irView(v){ view=v; acao=null; render(); window.scrollTo(0,0); }
+function irView(nome){ view=nome; acao=null; if(nome!=='nova'||(editId&&!achar(editId))) editId=null; if(nome==='folgas'&&!folgaDia) folgaDia=hojeISO(); render(); window.scrollTo(0,0); }
 
 function htmlPendentes(abertas,atrasadas,hoje){
   var venceHoje=abertas.filter(function(d){return d.prazo===hoje;}).length;
@@ -250,7 +262,8 @@ function cardHtml(d,hoje){
   if(d.status!=='Em andamento') h+='<button class="btn btn-p" onclick="iniciar(\''+d.id+'\')">▶ Em andamento</button>';
   h+='<button class="btn btn-ok" onclick="abrirAcao(\''+d.id+'\',\'resolver\')">✅ Resolver</button>'+
      '<button class="btn btn-wa" onclick="cobrar(\''+d.id+'\')">📲 Cobrar no WhatsApp</button>'+
-     '<button class="btn btn-g" onclick="abrirAcao(\''+d.id+'\',\'comentar\')">💬 Comentar</button></div>';
+     '<button class="btn btn-g" onclick="abrirAcao(\''+d.id+'\',\'comentar\')">💬 Comentar</button>'+
+     '<button class="btn btn-g" onclick="editar(\''+d.id+'\')">✏️ Editar</button></div>';
   if(acao && acao.id===d.id){
     h+='<div class="box"><div class="f" style="margin-bottom:8px"><label>'+(acao.kind==='resolver'?'O que foi feito para resolver? <span class="req">*</span>':'Comentário <span class="req">*</span>')+'</label><textarea id="acao-txt" placeholder="'+(acao.kind==='resolver'?'Ex.: veículo entregue em Caruaru às 15h':'Ex.: aguardando peça, previsão amanhã')+'"></textarea></div>'+
        '<div class="acts" style="margin-top:0"><button class="btn '+(acao.kind==='resolver'?'btn-ok':'btn-p')+'" onclick="confirmarAcao()">'+(acao.kind==='resolver'?'✅ Confirmar solução':'Salvar comentário')+'</button><button class="btn btn-g" onclick="abrirAcao(null)">Cancelar</button></div></div>';
@@ -281,68 +294,180 @@ function htmlResolvidas(resolv){
   }).join('');
 }
 
-/* ── nova demanda ── */
+/* ── nova demanda / edição ── */
+function ptSort(a,b){ return a.localeCompare(b,'pt-BR'); }
 function opts(arr,vazio){ return (vazio?'<option value="">'+vazio+'</option>':'')+arr.map(function(c){return '<option>'+e(c)+'</option>';}).join(''); }
-function htmlNova(){
-  var pessoas=PESSOAS.map(function(p){return p.nome;}).filter(function(v,i,a){return a.indexOf(v)===i;}).sort(function(a,b){return a.localeCompare(b,'pt-BR');});
-  var h='<div class="tipos">'+Object.keys(TIPOS).map(function(k){ return '<div class="tipo'+(novoTipo===k?' on':'')+'" onclick="setTipo(\''+k+'\')"><span class="i">'+TIPOS[k].ic+'</span>'+e(TIPOS[k].lb)+'</div>'; }).join('')+'</div>';
+/* "Local": Recife, Caruaru e Salgueiro em destaque, demais cidades e a opção de digitar outro local */
+function localOpts(valor){
+  var todos=LOCAIS_TOP.concat(CIDADES), fora=valor&&todos.indexOf(valor)<0;
+  var sel=function(c){ return c===valor?' selected':''; };
+  var resto=CIDADES.filter(function(c){return LOCAIS_TOP.indexOf(c)<0;}).sort(ptSort);
+  return '<option value="">Selecione…</option>'+
+    '<optgroup label="Principais">'+LOCAIS_TOP.map(function(c){return '<option'+sel(c)+'>'+e(c)+'</option>';}).join('')+'</optgroup>'+
+    '<optgroup label="Outras cidades">'+resto.map(function(c){return '<option'+sel(c)+'>'+e(c)+'</option>';}).join('')+'</optgroup>'+
+    '<option value="__outro"'+(fora?' selected':'')+'>✏️ Outro / editar (digitar o local)</option>';
+}
+function localField(id,label,req,valor){
+  var todos=LOCAIS_TOP.concat(CIDADES), fora=!!valor&&todos.indexOf(valor)<0;
+  return '<div class="f"><label>'+label+(req?' <span class="req">*</span>':'')+'</label><select id="'+id+'" onchange="ajustaForm()">'+localOpts(valor)+'</select>'+
+    '<input id="'+id+'-txt" placeholder="Digite o local" value="'+e(fora?valor:'')+'" style="display:'+(fora?'block':'none')+';margin-top:6px"></div>';
+}
+function getLocal(id){ var x=v(id); return x==='__outro'?v(id+'-txt'):x; }
+function htmlNova(ed){
+  var X=function(k){ return ed&&ed[k]!=null?ed[k]:''; };
+  var tipoAtual=ed?ed.tipo:novoTipo;
+  var pessoas=PESSOAS.map(function(p){return p.nome;}).filter(function(x,i,a){return a.indexOf(x)===i;}).sort(ptSort);
+  var h='';
+  if(ed) h+='<div class="banner">✏️ Editando: <b>'+e(ed.titulo)+'</b> — altere o que for preciso e salve.</div>';
+  else h+='<div class="tipos">'+Object.keys(TIPOS).map(function(k){ return '<div class="tipo'+(novoTipo===k?' on':'')+'" onclick="setTipo(\''+k+'\')"><span class="i">'+TIPOS[k].ic+'</span>'+e(TIPOS[k].lb)+'</div>'; }).join('')+'</div>';
   h+='<div class="card">';
-  if(novoTipo==='movimentacao'){
-    h+='<div class="f"><label>Veículo (placa ou nome) <span class="req">*</span></label><input id="n-veic" list="dl-veic" placeholder="Ex.: 01-PDJ7333"></div>'+
-       '<div class="g2"><div class="f"><label>Origem</label><select id="n-orig">'+opts(CIDADES,'Selecione…')+'</select></div>'+
-       '<div class="f"><label>Destino <span class="req">*</span></label><select id="n-dest">'+opts(CIDADES,'Selecione…')+'</select></div></div>';
-  } else if(novoTipo==='folga'){
-    h+='<div class="f"><label>Colaborador que vai folgar <span class="req">*</span></label><input id="n-colab" list="dl-pess" placeholder="Nome do colaborador"></div>'+
-       '<div class="g2"><div class="f"><label>Data da folga <span class="req">*</span></label><input id="n-dfolga" type="date" value="'+hojeISO()+'"></div>'+
-       '<div class="f"><label>Tipo</label><select id="n-tfolga">'+opts(TIPOS_FOLGA)+'</select></div></div>'+
-       '<div class="g2"><div class="f"><label>Cidade</label><select id="n-cid">'+opts(CIDADES,'Selecione…')+'</select></div>'+
-       '<div class="f"><label>Quem cobre (se houver)</label><input id="n-cob" list="dl-pess" placeholder="Nome"></div></div>';
+  if(tipoAtual==='movimentacao'){
+    h+='<div class="f"><label>Veículo (placa ou nome) <span class="req">*</span></label><input id="n-veic" list="dl-veic" placeholder="Ex.: 01-PDJ7333" value="'+e(X('veiculo'))+'"></div>'+
+       '<div class="g2">'+localField('n-orig','Origem (local)',false,X('origem'))+localField('n-dest','Destino (local)',true,X('destino'))+'</div>';
+  } else if(tipoAtual==='folga'){
+    h+='<div class="f"><label>Colaborador que vai folgar <span class="req">*</span></label><input id="n-colab" list="dl-pess" placeholder="Nome do colaborador" value="'+e(X('colaborador'))+'"></div>'+
+       '<div class="g2"><div class="f"><label>Data da folga <span class="req">*</span></label><input id="n-dfolga" type="date" value="'+e(X('dataFolga')||hojeISO())+'"></div>'+
+       '<div class="f"><label>Tipo</label><select id="n-tfolga">'+TIPOS_FOLGA.map(function(t){return '<option'+(t===X('tipoFolga')?' selected':'')+'>'+e(t)+'</option>';}).join('')+'</select></div></div>'+
+       '<div class="g2">'+localField('n-cid','Local / cidade',false,X('cidade'))+
+       '<div class="f"><label>Quem cobre (se houver)</label><input id="n-cob" list="dl-pess" placeholder="Nome" value="'+e(X('cobertura'))+'"></div></div>';
   } else {
-    h+='<div class="f"><label>Veículo (placa ou nome) <span class="req">*</span></label><input id="n-veic" list="dl-veic" placeholder="Ex.: 01-PDJ7333"></div>'+
-       '<div class="f"><label>Problema / serviço <span class="req">*</span></label><input id="n-prob" placeholder="Ex.: troca de embreagem, pneu furado"></div>'+
-       '<div class="f"><label>Cidade</label><select id="n-cid">'+opts(CIDADES,'Selecione…')+'</select></div>';
+    h+='<div class="f"><label>Veículo (placa ou nome) <span class="req">*</span></label><input id="n-veic" list="dl-veic" placeholder="Ex.: 01-PDJ7333" value="'+e(X('veiculo'))+'"></div>'+
+       '<div class="f"><label>Problema / serviço <span class="req">*</span></label><input id="n-prob" placeholder="Ex.: troca de embreagem, pneu furado" value="'+e(X('problema'))+'"></div>'+
+       localField('n-cid','Local',false,X('cidade'));
   }
-  h+='<div class="f"><label>👤 Responsável por resolver <span class="req">*</span></label><select id="n-resp" onchange="ajustaForm()"><option value="">Selecione…</option>'+pessoas.map(function(n){return '<option>'+e(n)+'</option>';}).join('')+'<option value="__outro">✍️ Outro (digitar o nome)</option></select>'+
-     '<input id="n-resp-txt" placeholder="Nome do responsável" style="display:none;margin-top:6px"></div>'+
-     '<div class="g2"><div class="f"><label>Prioridade</label><select id="n-prio"><option'+(novoTipo==='manutencao'?'':' selected')+'>Normal</option><option'+(novoTipo==='manutencao'?' selected':'')+'>Alta</option><option>Urgente</option></select></div>'+
-     '<div class="f"><label>Prazo para resolver</label><input id="n-prazo" type="date" value="'+hojeISO()+'"></div></div>'+
-     '<div class="f"><label>Detalhes (opcional)</label><textarea id="n-det" placeholder="Informações que ajudem quem vai resolver"></textarea></div>'+
-     '<button class="btn btn-p btn-big" id="n-salvar" onclick="salvarNova()">📌 Abrir demanda</button>'+
-     '<p style="font-size:11.5px;color:var(--ink-soft);margin-top:8px;text-align:center">Se não for resolvida até o prazo, ela aparece em vermelho no dia seguinte para cobrança.</p></div>';
-  h+='<datalist id="dl-veic">'+VEICULOS.map(function(v){return '<option value="'+e(v)+'">';}).join('')+'</datalist>'+
+  var respNaLista=!ed||pessoas.indexOf(ed.responsavel)>-1;
+  h+='<div class="f"><label>👤 Responsável por resolver <span class="req">*</span></label><select id="n-resp" onchange="ajustaForm()"><option value="">Selecione…</option>'+
+     pessoas.map(function(n){return '<option'+(ed&&n===ed.responsavel?' selected':'')+'>'+e(n)+'</option>';}).join('')+
+     '<option value="__outro"'+(!respNaLista?' selected':'')+'>✍️ Outro (digitar o nome)</option></select>'+
+     '<input id="n-resp-txt" placeholder="Nome do responsável" value="'+e(!respNaLista?ed.responsavel:'')+'" style="display:'+(!respNaLista?'block':'none')+';margin-top:6px"></div>';
+  var pr=ed?ed.prioridade:(tipoAtual==='manutencao'?'Alta':'Normal');
+  h+='<div class="g2"><div class="f"><label>Prioridade</label><select id="n-prio">'+['Normal','Alta','Urgente'].map(function(x){return '<option'+(x===pr?' selected':'')+'>'+x+'</option>';}).join('')+'</select></div>'+
+     '<div class="f"><label>Prazo para resolver</label><input id="n-prazo" type="date" value="'+e(X('prazo')||hojeISO())+'"></div></div>'+
+     '<div class="f"><label>Detalhes (opcional)</label><textarea id="n-det" placeholder="Informações que ajudem quem vai resolver">'+e(X('detalhes'))+'</textarea></div>'+
+     '<button class="btn btn-p btn-big" id="n-salvar" onclick="salvarNova()">'+(ed?'💾 Salvar alterações':'📌 Abrir demanda')+'</button>'+
+     (ed?'<button class="btn btn-g btn-big" style="margin-top:8px" onclick="cancelarEdicao()">Cancelar</button>':'<p style="font-size:11.5px;color:var(--ink-soft);margin-top:8px;text-align:center">Se não for resolvida até o prazo, ela aparece em vermelho no dia seguinte para cobrança.</p>')+'</div>';
+  h+='<datalist id="dl-veic">'+VEICULOS.map(function(x){return '<option value="'+e(x)+'">';}).join('')+'</datalist>'+
      '<datalist id="dl-pess">'+PESSOAS.map(function(p){return '<option value="'+e(p.nome)+'">';}).join('')+'</datalist>';
   return h;
 }
 function setTipo(t){ novoTipo=t; render(); }
+function editar(id){ var d=achar(id); if(!d) return; editId=id; novoTipo=d.tipo; acao=null; view='nova'; render(); window.scrollTo(0,0); }
+function cancelarEdicao(){ editId=null; view='pend'; render(); }
 function ajustaForm(){
-  var s=$('n-resp'), t=$('n-resp-txt'); if(s&&t) t.style.display=(s.value==='__outro')?'block':'none';
+  ['n-resp','n-orig','n-dest','n-cid'].forEach(function(id){
+    var s=$(id), t=$(id+'-txt'); if(s&&t) t.style.display=(s.value==='__outro')?'block':'none';
+  });
   var d=$('n-dfolga'), p=$('n-prazo');
   if(d&&p&&!d._lig){ d._lig=1; d.addEventListener('change',function(){ p.value=d.value; }); }
 }
 function v(id){ var x=$(id); return x?String(x.value||'').trim():''; }
+function lerForm(tipo){
+  var f={tipo:tipo};
+  if(tipo==='movimentacao'){ f.veiculo=v('n-veic'); f.origem=getLocal('n-orig'); f.destino=getLocal('n-dest'); f.cidade=f.destino;
+    if(!f.veiculo){ toast('Informe o veículo.'); return null; } if(!f.destino){ toast('Informe o destino.'); return null; } }
+  else if(tipo==='folga'){ f.colaborador=v('n-colab'); f.dataFolga=v('n-dfolga'); f.tipoFolga=v('n-tfolga'); f.cobertura=v('n-cob'); f.cidade=getLocal('n-cid');
+    if(!f.colaborador){ toast('Informe o colaborador.'); return null; } if(!f.dataFolga){ toast('Informe a data da folga.'); return null; } }
+  else { f.veiculo=v('n-veic'); f.problema=v('n-prob'); f.cidade=getLocal('n-cid');
+    if(!f.veiculo){ toast('Informe o veículo.'); return null; } if(!f.problema){ toast('Informe o problema.'); return null; } }
+  return f;
+}
+var CAMPOS_EDIT=[['responsavel','responsável'],['prioridade','prioridade'],['prazo','prazo'],['cidade','local'],['origem','origem'],['destino','destino'],['veiculo','veículo'],['problema','problema'],['colaborador','colaborador'],['dataFolga','data da folga'],['tipoFolga','tipo da folga'],['cobertura','cobertura'],['detalhes','detalhes']];
 async function salvarNova(){
   var nome=meuNome();
   if(!nome){ toast('Informe o seu nome no topo da página.'); $('meu-nome').focus(); return; }
   var resp=v('n-resp'); if(resp==='__outro') resp=v('n-resp-txt');
   if(!resp){ toast('Informe o RESPONSÁVEL pela demanda.'); return; }
-  var f={tipo:novoTipo};
-  if(novoTipo==='movimentacao'){ f.veiculo=v('n-veic'); f.origem=v('n-orig'); f.destino=v('n-dest');
-    if(!f.veiculo){ toast('Informe o veículo.'); return; } if(!f.destino){ toast('Informe o destino.'); return; } f.cidade=f.destino; }
-  else if(novoTipo==='folga'){ f.colaborador=v('n-colab'); f.dataFolga=v('n-dfolga'); f.tipoFolga=v('n-tfolga'); f.cobertura=v('n-cob'); f.cidade=v('n-cid');
-    if(!f.colaborador){ toast('Informe o colaborador.'); return; } if(!f.dataFolga){ toast('Informe a data da folga.'); return; } }
-  else { f.veiculo=v('n-veic'); f.problema=v('n-prob'); f.cidade=v('n-cid');
-    if(!f.veiculo){ toast('Informe o veículo.'); return; } if(!f.problema){ toast('Informe o problema.'); return; } }
+  var ed=editId?achar(editId):null;
+  var f=lerForm(ed?ed.tipo:novoTipo); if(!f) return;
   var agora=new Date().toISOString();
-  var d=Object.assign({},f,{
-    id:'DM'+Date.now().toString(36).toUpperCase()+Math.random().toString(36).slice(2,5).toUpperCase(),
-    titulo:tituloAuto(f), detalhes:v('n-det'), prioridade:v('n-prio')||'Normal', responsavel:resp,
-    solicitante:nome, criadoEm:agora, prazo:v('n-prazo')||hojeISO(), status:'Aberta', atualizadoEm:agora,
-    historico:[{em:agora,por:nome,acao:'Demanda aberta — responsável: '+resp}]
-  });
+  var campos=Object.assign({},f,{titulo:tituloAuto(f),detalhes:v('n-det'),prioridade:v('n-prio')||'Normal',responsavel:resp,prazo:v('n-prazo')||hojeISO()});
   var b=$('n-salvar'); if(b){ b.disabled=true; b.textContent='Salvando…'; }
-  try{ await mutar(function(l){ l.push(d); }); toast('✅ Demanda aberta. Responsável: '+resp); view='pend'; filtro=''; render(); }
-  catch(err){ toast('❌ Não foi possível salvar ('+err.message+'). Tente de novo.'); if(b){ b.disabled=false; b.textContent='📌 Abrir demanda'; } }
+  try{
+    if(ed){
+      var id=ed.id;
+      await mutar(function(l){ var d=l.filter(function(x){return x.id===id;})[0]; if(!d) throw new Error('demanda não encontrada');
+        var mud=[]; CAMPOS_EDIT.forEach(function(c){ var a=d[c[0]]==null?'':String(d[c[0]]), n=campos[c[0]]==null?'':String(campos[c[0]]); if(a!==n) mud.push(c[1]+(c[0]==='detalhes'?'':': '+(a||'—')+' → '+(n||'—'))); });
+        Object.keys(campos).forEach(function(k){ d[k]=campos[k]; }); d.atualizadoEm=agora;
+        (d.historico=d.historico||[]).push({em:agora,por:nome,acao:'Editada',nota:mud.length?mud.join('; '):'sem mudanças relevantes'}); });
+      toast('✅ Alterações salvas.'); editId=null; view='pend'; render();
+    } else {
+      var d=Object.assign({},campos,{
+        id:'DM'+Date.now().toString(36).toUpperCase()+Math.random().toString(36).slice(2,5).toUpperCase(),
+        solicitante:nome,criadoEm:agora,status:'Aberta',atualizadoEm:agora,
+        historico:[{em:agora,por:nome,acao:'Demanda aberta — responsável: '+resp}]});
+      await mutar(function(l){ l.push(d); });
+      toast('✅ Demanda aberta. Responsável: '+resp); view='pend'; filtro=''; render();
+    }
+  }catch(err){ toast('❌ Não foi possível salvar ('+err.message+'). Tente de novo.'); if(b){ b.disabled=false; b.textContent=ed?'💾 Salvar alterações':'📌 Abrir demanda'; } }
 }
+
+/* ── quem está de folga no dia ── */
+var DIAS_SEM=['domingo','segunda-feira','terça-feira','quarta-feira','quinta-feira','sexta-feira','sábado'];
+function addDias(iso,n){ var d=new Date(iso+'T12:00:00'); d.setDate(d.getDate()+n); return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate()); }
+function ativo(c){ return c.status!=='Inativo'&&c.status!=='Desligado'; }
+function folgasDoDia(iso){
+  var porId={}; COLABS.forEach(function(c){ porId[c.id]=c; });
+  var folgas={}, outras=[], ja={};
+  AUSENCIAS.forEach(function(a){
+    if(!(a.inicio<=iso&&(a.fim||a.inicio)>=iso)) return;
+    var c=porId[a.colaboradorId]; if(!c||!ativo(c)) return;
+    if(FOLGA_TIPOS_AUS.indexOf(a.tipo)>-1){ (folgas[c.id]=folgas[c.id]||{c:c,tipos:[]}).tipos.push(a.tipo); ja[c.id]=1; }
+    else { outras.push({c:c,tipo:a.tipo}); ja[c.id]=1; }
+  });
+  var dow=new Date(iso+'T12:00:00').getDay(), fds=[], semLista=[];
+  if(dow===0||dow===6){
+    var mes=iso.slice(0,7);
+    var cidades={}; COLABS.forEach(function(c){ if(ativo(c)&&c.cidade) cidades[c.cidade]=1; });
+    Object.keys(cidades).forEach(function(cid){
+      var cfg=ESCALA_CFG[cid]||{}; if(cfg.modo!=='todos') return;
+      var lista=(ESCALA[mes]||{})[iso+'_c_'+cid];
+      if(!Array.isArray(lista)||!lista.length){ semLista.push(cid); return; }
+      var nomes=lista.map(semAcento);
+      COLABS.forEach(function(c){ if(ativo(c)&&c.cidade===cid&&!ja[c.id]&&nomes.indexOf(semAcento(c.nome))<0) fds.push(c); });
+    });
+  }
+  var arr=Object.keys(folgas).map(function(k){return folgas[k];});
+  return {folgas:arr,fds:fds,outras:outras,semLista:semLista,dow:dow};
+}
+function htmlFolgas(){
+  var iso=folgaDia||hojeISO(), r=folgasDoDia(iso);
+  var okCid=function(c){ return !folgaCidade||c.cidade===folgaCidade; };
+  var cidades=COLABS.filter(ativo).map(function(c){return c.cidade;}).filter(function(x,i,a){return x&&a.indexOf(x)===i;}).sort(ptSort);
+  var folgas=r.folgas.filter(function(x){return okCid(x.c);}), fds=r.fds.filter(okCid), outras=r.outras.filter(function(x){return okCid(x.c);});
+  var h='<div class="card"><div style="display:flex;gap:6px;align-items:center;margin-bottom:10px">'+
+    '<button class="btn btn-g" onclick="folgaNav(-1)">◀</button><input type="date" id="f-dia" value="'+e(iso)+'" onchange="folgaSet(this.value)" style="flex:1;border:1.5px solid var(--line);border-radius:8px;padding:8px;font-size:14px;font-family:inherit">'+
+    '<button class="btn btn-g" onclick="folgaNav(1)">▶</button><button class="btn btn-p" onclick="folgaSet(\''+hojeISO()+'\')">Hoje</button></div>'+
+    '<div class="g2"><div class="f" style="margin-bottom:0"><label>Cidade</label><select id="f-cid" onchange="folgaCid(this.value)"><option value="">Todas</option>'+cidades.map(function(c){return '<option'+(c===folgaCidade?' selected':'')+'>'+e(c)+'</option>';}).join('')+'</select></div>'+
+    '<label style="display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;margin-top:20px"><input type="checkbox" id="f-out" '+(folgaOutras?'checked':'')+' onchange="folgaOut(this.checked)"> Incluir férias, atestados e outras ausências</label></div></div>';
+  h+='<div class="sh">🏖️ De folga em '+DIAS_SEM[r.dow]+', '+fmtDataCompleta(iso)+' ('+folgas.length+')</div>';
+  if(!folgas.length) h+='<div class="empty" style="padding:18px 10px">Nenhuma folga lançada para este dia'+(folgaCidade?' em '+e(folgaCidade):'')+'.</div>';
+  else {
+    var por={}; folgas.forEach(function(x){ (por[x.c.cidade||'Sem cidade']=por[x.c.cidade||'Sem cidade']||[]).push(x); });
+    Object.keys(por).sort(ptSort).forEach(function(cid){
+      h+='<div class="card"><div class="ct" style="margin-bottom:6px">📍 '+e(cid)+' <span class="badge b-gray">'+por[cid].length+'</span></div>'+
+        por[cid].sort(function(a,b){return ptSort(a.c.nome,b.c.nome);}).map(function(x){
+          var tipos=x.tipos.filter(function(t,i,a){return a.indexOf(t)===i;});
+          return '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:6px 0;border-top:1px solid var(--line)"><b style="font-size:13.5px">'+e(x.c.nome)+'</b>'+
+            (x.c.funcao?'<span style="font-size:11.5px;color:var(--ink-soft)">'+e(x.c.funcao)+'</span>':'')+
+            tipos.map(function(t){ return '<span class="badge '+(t==='Folga'?'b-green':'b-teal')+'">'+(t==='Folga'?'Folga (descanso)':'Compensatória (banco de horas)')+'</span>'; }).join('')+'</div>';
+        }).join('')+'</div>';
+    });
+  }
+  if(fds.length){
+    h+='<div class="sh">📋 Não escalados na força-tarefa ('+fds.length+')</div><div class="card"><div style="font-size:12px;color:var(--ink-soft);margin-bottom:6px">Cidade que abre todos os dias: quem não está na lista da força-tarefa deste dia está de folga.</div>'+
+      fds.sort(function(a,b){return ptSort(a.nome,b.nome);}).map(function(c){ return '<div style="padding:5px 0;border-top:1px solid var(--line);font-size:13.5px"><b>'+e(c.nome)+'</b> <span style="font-size:11.5px;color:var(--ink-soft)">'+e(c.cidade)+'</span></div>'; }).join('')+'</div>';
+  } else if(r.semLista.length&&(!folgaCidade||r.semLista.indexOf(folgaCidade)>-1)){
+    h+='<div class="banner">ℹ️ Fim de semana sem lista da força-tarefa lançada ('+r.semLista.map(e).join(', ')+'). Sem a lista não dá para saber quem está de folga.</div>';
+  }
+  if(folgaOutras){
+    h+='<div class="sh">Outras ausências ('+outras.length+')</div>'+(outras.length?'<div class="card">'+outras.sort(function(a,b){return ptSort(a.c.nome,b.c.nome);}).map(function(x){ return '<div style="padding:5px 0;border-top:1px solid var(--line);font-size:13.5px"><b>'+e(x.c.nome)+'</b> <span class="badge b-amber">'+e(x.tipo)+'</span> <span style="font-size:11.5px;color:var(--ink-soft)">'+e(x.c.cidade||'')+'</span></div>'; }).join('')+'</div>':'<div class="empty" style="padding:14px">Nenhuma.</div>');
+  }
+  return h;
+}
+function folgaSet(iso){ if(!iso) return; folgaDia=iso; render(); }
+function folgaNav(n){ folgaSet(addDias(folgaDia||hojeISO(),n)); }
+function folgaCid(c){ folgaCidade=c; render(); }
+function folgaOut(b){ folgaOutras=!!b; render(); }
 
 /* ── ações ── */
 function exigeNome(){ var n=meuNome(); if(!n){ toast('Informe o seu nome no topo da página.'); $('meu-nome').focus(); return ''; } return n; }
@@ -382,19 +507,29 @@ function cobrar(id){
 }
 
 /* ── carga ── */
+function parseLista(r){ if(!(r.ok&&r.value)) return null; try{ return JSON.parse(r.value); }catch(_){ return null; } }
+async function carregarFolgas(){
+  var ra=parseLista(await sbGetRaw('ausencias-lista')); if(Array.isArray(ra)) AUSENCIAS=ra;
+  var re=parseLista(await sbGetRaw('gestao-escala')); if(re&&typeof re==='object') ESCALA=re;
+}
 async function carregarApoio(){
-  var r=await sbGetRaw('colaboradores-lista');
-  if(r.ok&&r.value){ try{ JSON.parse(r.value).forEach(function(c){ if(c&&c.nome&&c.status!=='Inativo'&&c.status!=='Desligado') PESSOAS.push({nome:String(c.nome),tel:c.telefone||'',cidade:c.cidade||''}); }); }catch(_){} }
-  var rv=await sbGetRaw('veiculos-lista');
-  if(rv.ok&&rv.value){ try{ JSON.parse(rv.value).forEach(function(x){ if(x&&x.nome&&x.ativo!==false) VEICULOS.push(String(x.nome)); }); }catch(_){} }
-  var rc=await sbGetRaw('meta-config');
-  if(rc.ok&&rc.value){ try{ var mc=JSON.parse(rc.value); if(Array.isArray(mc.cidadesExtras)) mc.cidadesExtras.forEach(function(x){ if(x&&x.nome&&CIDADES.indexOf(x.nome)<0) CIDADES.push(x.nome); }); }catch(_){} }
+  var rc=parseLista(await sbGetRaw('colaboradores-lista'));
+  if(Array.isArray(rc)){ PESSOAS=[]; COLABS=[];
+    rc.forEach(function(c){ if(c&&c.nome){ COLABS.push({id:c.id,nome:String(c.nome),cidade:c.cidade||'',funcao:c.funcao||'',status:c.status||''});
+      if(c.status!=='Inativo'&&c.status!=='Desligado') PESSOAS.push({nome:String(c.nome),tel:c.telefone||'',cidade:c.cidade||''}); } }); }
+  var rv=parseLista(await sbGetRaw('veiculos-lista'));
+  if(Array.isArray(rv)){ VEICULOS=[]; rv.forEach(function(x){ if(x&&x.nome&&x.ativo!==false) VEICULOS.push(String(x.nome)); }); }
+  var mc=parseLista(await sbGetRaw('meta-config'));
+  if(mc){ if(Array.isArray(mc.cidadesExtras)) mc.cidadesExtras.forEach(function(x){ if(x&&x.nome&&CIDADES.indexOf(x.nome)<0) CIDADES.push(x.nome); });
+    if(mc.escalaCidade&&typeof mc.escalaCidade==='object') ESCALA_CFG=mc.escalaCidade; }
   if(CIDADES.indexOf('Carpina')<0) CIDADES.push('Carpina');
+  await carregarFolgas();
 }
 async function recarregar(manual){
   var r=await lerAtual();
   if(r.ok){ lista=r.lista; carregou=true; if(manual) toast('Lista atualizada.'); }
   else { carregou=true; toast('⚠️ Sem conexão com o banco. A lista pode estar incompleta.'); }
+  if(manual&&view==='folgas') await carregarFolgas();
   render();
 }
 (async function(){
