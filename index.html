@@ -253,6 +253,7 @@
   .sf-A{background:#E4D9F7;color:#5B3FA0;}
   .sf-X{background:#f0f0f0;color:#aaa;}
   .sf-FT{background:#FFD9C2;color:#9A3F10;}
+  .sf-FTs{background:#FFEFA8;outline:1px dashed #9A3F10;outline-offset:-2px;}
   .sf-fds{box-shadow:inset 0 -2px 0 #e6c27a;}
   .sf-semana{border-left:2px solid #9aa4b2 !important;}
   .sf-max{text-align:center;font-weight:700;min-width:34px;}
@@ -4139,6 +4140,15 @@ function renderOverviewCore(){
       c7.slice(0,5).map(function(x){ return esc(x.c.nome)+' ('+(x.mais?'14+':x.seq)+' dias)'; }).join(' | ')+(c7.length>5?' …':'')+'</div></div><button class="x" onclick="window.__ir7dia()">ver controle</button></div></div>';
   }
 
+  /* 📅 5x2: quem precisa folgar nos próximos dias para não passar de 5 dias na semana */
+  var cs5 = []; try{ cs5 = sfControleSemana(hoje).filter(function(x){ return x.urgente; }); }catch(e5){ cs5 = []; }
+  if(cs5.length){
+    var cs5e = cs5.filter(function(x){return x.estourou;}).length;
+    html += '<div style="margin-bottom:14px;" id="ov-5x2"><div class="alert-banner" style="background:'+(cs5e?'var(--red-soft)':'var(--amber-soft)')+';border-color:'+(cs5e?'#E8B6AC':'#E8C98A')+';color:'+(cs5e?'var(--red)':'var(--amber-dk)')+';">📅 <div><b>'+
+      (cs5e ? cs5e+' colaborador(es) já passaram de 5 dias trabalhados na semana (5x2)' : cs5.length+' colaborador(es) precisam folgar nos próximos dias para fechar 5x2 na semana')+'.</b><div style="font-weight:400;margin-top:2px;">'+
+      cs5.slice(0,5).map(function(x){ return esc(x.c.nome)+' ('+x.trab+'/5)'; }).join(' | ')+(cs5.length>5?' …':'')+'</div></div><button class="x" onclick="window.__ir7dia()">ver escala</button></div></div>';
+  }
+
   /* 📌 painel de demandas: não resolvidas de dias anteriores e prazo de hoje */
   var dmAtrOv = dmAtrasadas(), dmHojeOv = dmDoDia();
   if(dmAtrOv.length){
@@ -5396,19 +5406,36 @@ window.__swExport = function(){
    descansa: dia em que a cidade fecha, férias/folga/atestado/licença/feriado.
 =================================================================== */
 var SF_REST_TIPOS = ['Férias','Folga','Folga compensatória','Feriado','Atestado','Licença'];
-var SF_MODOS = [{id:'seg-sex',lb:'Segunda a sexta'},{id:'seg-sab',lb:'Segunda a sábado'},{id:'todos',lb:'Todos os dias (sáb/dom só com lista da força-tarefa)'}];
+var SF_MODOS = [{id:'seg-sex',lb:'Segunda a sexta'},{id:'seg-sab',lb:'Segunda a sábado'},{id:'seg-qui-sab',lb:'Seg–qui + sábado (sexta fechada)'},{id:'todos',lb:'Todos os dias (sáb/dom só com lista da força-tarefa)'}];
 function sfDow(iso){ return new Date(iso+'T12:00:00').getDay(); }
+/* ===== EC 141/2026 — escala 5x2 =====
+   Regras: semana = segunda a domingo (igual à Agenda de exames); no regime 5x2 ninguém trabalha mais de 5 dias por semana
+   (2 folgas) e nunca mais de 6 dias seguidos. Regime "comp" (1 folga/semana + compensação mensal) só com acordo/convenção coletiva. */
+var SF_REGIMES = [{id:'5x2',lb:'5x2 — 2 folgas por semana'},{id:'comp',lb:'1 folga/sem + compensação mensal (exige acordo/convenção coletiva)'}];
+var SF_EC141_INICIO = '2026-12-16';
+function sfIniRegra(){ var v = ((state.metaConfig||{}).ec141Inicio)||''; return /^\d{4}-\d\d-\d\d$/.test(v) ? v : SF_EC141_INICIO; }
+function sfSegunda(iso){ return isoAddDias(iso, -((sfDow(iso)+6)%7)); }
+function sfTemExame(iso, cidade){ try{ return examesDiaEstrito(iso).some(function(x){ return x.cidade===cidade; }); }catch(e){ return false; } }
 function sfCfgCidade(cidade, nAtivos){
   var c = ((state.metaConfig||{}).escalaCidade||{})[cidade] || {};
   var modo = c.modo || 'seg-sex';
   var min = (c.minCover===0 || c.minCover) ? +c.minCover : Math.max(1, nAtivos - Math.ceil(nAtivos/7));
-  return {modo:modo, minCover:min, configurada:!!c.modo, minPersonalizado:(c.minCover===0||!!c.minCover)};
+  return {modo:modo, minCover:min, configurada:!!c.modo, minPersonalizado:(c.minCover===0||!!c.minCover),
+          regime:(c.regime==='comp'?'comp':'5x2'), fdsAuto:(c.fdsAuto!==false), fdsCover:((c.fdsCover===0||c.fdsCover)?+c.fdsCover:null)};
 }
-function sfAbre(modo, iso){ var d = sfDow(iso); return modo==='todos' ? true : modo==='seg-sab' ? d!==0 : (d>=1 && d<=5); }
+function sfAbre(modo, iso, cidade){
+  var d = sfDow(iso);
+  if(modo==='todos') return true;
+  if(modo==='seg-sab') return d!==0;
+  if(modo==='seg-qui-sab'){ if(d===5) return !!(cidade && sfTemExame(iso, cidade)); return (d>=1 && d<=4) || d===6; }   /* sexta normalmente fechada; abre se houver exame na Agenda */
+  return d>=1 && d<=5;
+}
+/* todos os meses (AAAA-MM) tocados pelo intervalo — o período pode atravessar 3 meses */
+function sfMesesEntre(de, ate){ var m = {}, d = de, g = 0; while(d <= ate && g++ < 400){ m[dataParaMes(d)] = 1; d = isoAddDias(d, 1); } m[dataParaMes(ate)] = 1; return m; }
 function sfFtMapa(ini, n){
   /* nome -> {iso:true} com os dias de força tarefa que cobrem o período e os 7 dias anteriores */
   var out = {}, de = isoAddDias(ini,-8), ate = isoAddDias(ini,n);
-  var meses = {}; meses[dataParaMes(de)]=1; meses[dataParaMes(ate)]=1; meses[dataParaMes(ini)]=1;
+  var meses = sfMesesEntre(de, ate);
   Object.keys(meses).forEach(function(m){
     var esc = (state.gestaoEscala && state.gestaoEscala[m]) || {};
     Object.keys(esc).forEach(function(k){
@@ -5447,7 +5474,7 @@ function sfSeqMax(cells, s0){
 function sfFtRoster(ini, n){
   /* cidade -> {data:true} das datas em que existe lista de força tarefa lançada */
   var out = {}, de = isoAddDias(ini,-8), ate = isoAddDias(ini,n);
-  var meses = {}; meses[dataParaMes(de)]=1; meses[dataParaMes(ate)]=1; meses[dataParaMes(ini)]=1;
+  var meses = sfMesesEntre(de, ate);
   Object.keys(meses).forEach(function(m){
     var esc = (state.gestaoEscala && state.gestaoEscala[m]) || {};
     Object.keys(esc).forEach(function(k){
@@ -5463,7 +5490,7 @@ function sfFtRoster(ini, n){
 function sfCelula(c, cfg, ftc, rost, d, ignAuto){
   var a = sfAusenciaNoDia(c.id, d, ignAuto);
   if(a) return (a.tipo==='Folga'||a.tipo==='Folga compensatória') ? 'Fe' : 'A';
-  if(!sfAbre(cfg.modo,d)) return ftc[d] ? 'FT' : 'X';
+  if(!sfAbre(cfg.modo,d,c.cidade)) return ftc[d] ? 'FT' : 'X';
   var dw = sfDow(d);
   /* cidade que abre todos os dias (Recife): de segunda a sexta todos trabalham; no sábado/domingo SÓ quem está na lista da
      força tarefa. Quem não está na lista — ou fim de semana sem lista lançada — está de folga. */
@@ -5544,22 +5571,144 @@ window.__ir7dia = function(){
   setTab('gestao');
 };
 
+/* ---- exames: peso por dia (evita folga em dia de exame; sem agenda na semana usa o perfil das últimas 8 semanas) ---- */
+function sfExDia(d, cache){ if(cache[d]===undefined) cache[d] = examesDiaEstrito(d); return cache[d]; }
+function sfPesoExames(cidade, dias, hojeIso, cache){
+  var tem = dias.map(function(d){ return sfExDia(d,cache).some(function(x){ return x.cidade===cidade; }); });
+  var perfil = [0,0,0,0,0,0,0], k, dd;
+  for(k=1;k<=56;k++){ dd = isoAddDias(hojeIso,-k); if(sfExDia(dd,cache).some(function(x){ return x.cidade===cidade; })) perfil[sfDow(dd)]++; }
+  var semTem = {}; dias.forEach(function(d,i){ if(tem[i]) semTem[sfSegunda(d)] = true; });
+  return dias.map(function(d,i){ return semTem[sfSegunda(d)] ? (tem[i]?12:0) : (perfil[sfDow(d)]/8)*6; });
+}
+/* ---- listas de força-tarefa já lançadas de uma cidade num mês: {data:[nomes]} ---- */
+function sfFtMesCidade(cidade, mes){
+  var out = {}, esc = (state.gestaoEscala && state.gestaoEscala[mes]) || {};
+  Object.keys(esc).forEach(function(k){
+    var pos = k.indexOf('_c_'); if(pos<0 || k.slice(pos+3)!==cidade) return;
+    if(Array.isArray(esc[k]) && esc[k].length) out[k.slice(0,pos)] = esc[k];
+  });
+  return out;
+}
+function sfDomingosDoMes(mes){ var r = [], d = mes+'-01'; while(d.slice(0,7)===mes){ if(sfDow(d)===0) r.push(d); d = isoAddDias(d,1); } return r; }
+/* pessoas por dia de fim de semana: valor configurado ou média das últimas listas lançadas */
+function sfFdsAlvo(cidade, nPessoas){
+  var cfg = ((state.metaConfig||{}).escalaCidade||{})[cidade] || {};
+  if(cfg.fdsCover===0 || cfg.fdsCover) return +cfg.fdsCover;
+  var tam = [];
+  Object.keys(state.gestaoEscala||{}).filter(function(m){ return /^\d{4}-\d\d$/.test(m); }).sort().reverse().some(function(m){
+    var l = sfFtMesCidade(cidade, m);
+    Object.keys(l).sort().reverse().some(function(d){ tam.push(l[d].length); return tam.length>=8; });
+    return tam.length>=8;
+  });
+  if(tam.length){ var t = 0; tam.forEach(function(x){ t += x; }); return Math.max(1, Math.round(t/tam.length)); }
+  return Math.max(1, Math.min(6, Math.floor(nPessoas/2)));
+}
+/* Propõe a lista da força-tarefa dos sábados/domingos SEM lista lançada (a partir de hoje), em rodízio:
+   iguala os dias de fim de semana trabalhados no mês, evita sábado+domingo da mesma pessoa e garante pelo menos 1 domingo de folga por mês. */
+function sfPropoeFT(cidade, pessoas, dias, hojeIso, alvo, rost){
+  var sug = {}, avisos = [], wk = {}, sun = {}, ultimo = {}, seq = 0;
+  var nomesDia = {};                      /* data -> nomes já na lista (lançada ou proposta) */
+  var meses = {}; dias.forEach(function(d){ meses[d.slice(0,7)] = 1; });
+  Object.keys(meses).forEach(function(m){
+    var l = sfFtMesCidade(cidade, m);
+    Object.keys(l).sort().forEach(function(d){
+      nomesDia[d] = l[d].slice();
+      l[d].forEach(function(n){ var k = n+'|'+m; wk[k] = (wk[k]||0)+1; if(sfDow(d)===0) sun[k] = (sun[k]||0)+1; });
+    });
+  });
+  var feito = {};
+  function escolhe(d, dw, excluir){
+    var m = d.slice(0,7), nDom = sfDomingosDoMes(m).length, sab = (dw===0) ? (nomesDia[isoAddDias(d,-1)]||[]) : [];
+    var cand = pessoas.filter(function(p){
+      if(excluir && excluir.indexOf(p.nome)>-1) return false;
+      if(sfAusenciaNoDia(p.id, d, hojeIso)) return false;
+      if(dw===0 && nDom>=2 && ((sun[p.nome+'|'+m]||0)+1) > nDom-1) return false;     /* pelo menos 1 domingo de folga no mês */
+      return true;
+    }).map(function(p){
+      var k = p.nome+'|'+m;
+      /* domingo é o dia mais pesado: equilibra primeiro os domingos; sábado equilibra o total de dias de fim de semana */
+      var sc = dw===0 ? (2*(sun[k]||0) + (wk[k]||0) + (sab.indexOf(p.nome)>-1 ? 3 : 0)) : ((wk[k]||0) + 0.5*(sun[k]||0));
+      return {p:p, sc:sc, ult:(ultimo[p.nome]===undefined?-1:ultimo[p.nome])};
+    }).sort(function(a,b){ return (a.sc-b.sc) || (a.ult-b.ult) || String(a.p.nome).localeCompare(String(b.p.nome)); });
+    var esc = cand.slice(0, alvo).map(function(x){ return x.p.nome; });
+    if(esc.length < alvo) avisos.push({t:'vermelho', m:cidade+': só foi possível escalar '+esc.length+' de '+alvo+' pessoa(s) em '+swDDMM(d)+' (folgas, férias ou regra do domingo).'});
+    seq++;
+    esc.forEach(function(n){ var k = n+'|'+m; wk[k] = (wk[k]||0)+1; if(dw===0) sun[k] = (sun[k]||0)+1; ultimo[n] = seq; });
+    sug[d] = esc.slice().sort(function(a,b){ return String(a).localeCompare(String(b)); });
+    nomesDia[d] = sug[d]; feito[d] = true;
+  }
+  var livre = function(d){ return d>=hojeIso && !(rost[cidade] && rost[cidade][d]); };
+  dias.forEach(function(d){
+    var dw = sfDow(d); if(dw!==0 && dw!==6) return;
+    if(feito[d] || !livre(d)) return;
+    var dom = isoAddDias(d,1);
+    if(dw===6 && dias.indexOf(dom)>-1 && livre(dom)){
+      /* fim de semana inteiro: escolhe o domingo primeiro e o sábado entre quem não pegou o domingo (rodízio sábado/domingo) */
+      escolhe(dom, 0, null);
+      escolhe(d, 6, sug[dom]);
+    } else escolhe(d, dw, null);
+  });
+  return {sug:sug, avisos:avisos};
+}
+/* ---- passo semanal do 5x2: no máximo 5 dias trabalhados por semana (segunda a domingo) ---- */
+function sfCustoFolga(inf, ix, ctx){
+  var v = ctx.carga[ix]*3 + ctx.exW[ix];
+  if(ctx.abre[ix] && (ctx.nPes - ctx.carga[ix] - 1) < ctx.minCover) v += 100;
+  var t = inf.cells.slice(); t[ix] = 'F';
+  var mx = sfSeqMax(t, inf.desconhecido ? 0 : inf.s0);
+  if(mx>6) v += 1000 + mx;
+  var rest = function(c){ return c==='X'||c==='F'||c==='Fe'||c==='A'; };
+  if((ix>0 && rest(inf.cells[ix-1])) || (ix<inf.cells.length-1 && rest(inf.cells[ix+1]))) v -= 1.5;    /* prefere folgas coladas */
+  return v;
+}
+function sfPassoSemanal(infos, ctx){
+  var dias = ctx.dias, sem = {}, ordem = [];
+  dias.forEach(function(d,ix){ var sg = sfSegunda(d); if(!sem[sg]){ sem[sg] = []; ordem.push(sg); } sem[sg].push(ix); });
+  ordem.forEach(function(sg, wi){
+    if(isoAddDias(sg,6) < ctx.regra) return;                       /* semana anterior à vigência */
+    var idx = sem[sg].filter(function(ix){ return dias[ix] >= ctx.hojeIso; });   /* nunca coloca folga no passado */
+    for(var j=0;j<infos.length;j++){
+      var inf = infos[(j+wi)%infos.length], antes = 0, q;       /* rodízio da ordem a cada semana */
+      for(q=sg; q<dias[0]; q=isoAddDias(q,1)){ var cc = sfCelula(inf.c, ctx.cfg, inf.ftc, ctx.rost, q, ctx.hojeIso); if(cc==='T'||cc==='FT') antes++; }
+      var trab = sem[sg].filter(function(ix){ return inf.cells[ix]==='T'||inf.cells[ix]==='FT'; }).length + antes, falta = trab - 5;
+      while(falta>0){
+        var melhor = -1, mv = 1e9;
+        idx.forEach(function(ix){ if(inf.cells[ix]!=='T') return; var v = sfCustoFolga(inf, ix, ctx); if(v<mv){ mv = v; melhor = ix; } });
+        if(melhor<0){ (inf.semanaRuim = inf.semanaRuim||[]).push(sg); break; }
+        inf.cells[melhor] = 'F'; ctx.carga[melhor]++; falta--;
+      }
+    }
+  });
+}
+/* máximo de dias trabalhados em uma semana (segunda a domingo) dentro de uma lista de células */
+function sfMaxSemana(cells, dias, antesPrimeira, regra){
+  var cont = {}, mx = 0;
+  dias.forEach(function(d,ix){ var sg = sfSegunda(d); if(cont[sg]===undefined) cont[sg] = (ix===0 ? (antesPrimeira||0) : 0); if(cells[ix]==='T'||cells[ix]==='FT') cont[sg]++; });
+  Object.keys(cont).forEach(function(k){ if(regra && isoAddDias(k,6) < regra) return; if(cont[k]>mx) mx = cont[k]; });
+  return mx;
+}
+
 function sfGerarPlano(ini, semanas, cidadeFiltro){
   var n = semanas*7, dias = [], i;
   for(i=0;i<n;i++) dias.push(isoAddDias(ini,i));
   var ft = sfFtMapa(ini, n), rost = sfFtRoster(ini, n);
+  var hojeIso = hojeLocal(), regra = sfIniRegra(), exCache = {};
   var ativos = (state.colaboradores||[]).filter(function(c){ return (c.status||'Ativo')==='Ativo' && c.cidade && (!cidadeFiltro || c.cidade===cidadeFiltro); });
   var porCidade = {}; ativos.forEach(function(c){ (porCidade[c.cidade] = porCidade[c.cidade]||[]).push(c); });
-  var plano = {ini:ini, semanas:semanas, dias:dias, cidades:{}, pessoas:[], avisos:[]};
+  var plano = {ini:ini, semanas:semanas, dias:dias, cidades:{}, pessoas:[], avisos:[], ftSug:{}, regra:regra};
   Object.keys(porCidade).sort().forEach(function(cidade){
     var pessoas = porCidade[cidade].slice().sort(function(a,b){ return String(a.nome).localeCompare(String(b.nome)); });
     var cfg = sfCfgCidade(cidade, pessoas.length);
-    var abre = dias.map(function(d){ return sfAbre(cfg.modo, d); });
-    var exame = dias.map(function(d){ return examesDiaEstrito(d).some(function(x){ return x.cidade===cidade; }) ? 1.5 : 0; });
+    var abre = dias.map(function(d){ return sfAbre(cfg.modo, d, cidade); });
+    var exame = sfPesoExames(cidade, dias, hojeIso, exCache);   /* peso do dia: exame na Agenda = evitar; sem agenda usa o perfil das últimas semanas */
+    var prop = {sug:{}, avisos:[]};
+    if(cfg.modo==='todos' && cfg.fdsAuto){ var alvoFds = sfFdsAlvo(cidade, pessoas.length); if(alvoFds>0) prop = sfPropoeFT(cidade, pessoas, dias, hojeIso, alvoFds, rost); }
+    plano.ftSug[cidade] = prop.sug; prop.avisos.forEach(function(a){ plano.avisos.push(a); });
     var carga = dias.map(function(){ return 0; });      /* quantos já estão fora naquele dia */
     var infos = pessoas.map(function(c){
-      var ftc = ft[c.nome] || {};
-      var base = dias.map(function(d){ return sfCelula(c, cfg, ftc, rost, d); });
+      var ftc = Object.assign({}, ft[c.nome] || {}), ftSug = {};
+      Object.keys(prop.sug).forEach(function(d){ if(prop.sug[d].indexOf(c.nome)>-1){ ftc[d] = true; ftSug[d] = true; } });
+      var base = dias.map(function(d){ return sfCelula(c, cfg, ftc, rost, d, hojeIso); });
       /* histórico: dias seguidos trabalhados antes do início (até 7 dias olhados) */
       var s0 = 0, desconhecido = true, k;
       var manual = state.sfS0 && state.sfS0[c.id];
@@ -5567,20 +5716,22 @@ function sfGerarPlano(ini, semanas, cidadeFiltro){
       else {
         for(k=1;k<=7;k++){
           var dd = isoAddDias(ini,-k);
-          var cl = sfCelula(c, cfg, ftc, rost, dd), rest = (cl==='X'||cl==='Fe'||cl==='A');
+          var cl = sfCelula(c, cfg, ftc, rost, dd, hojeIso), rest = (cl==='X'||cl==='Fe'||cl==='A');
           if(rest){ desconhecido = false; break; }
           s0++;
         }
         if(desconhecido) s0 = 0;
       }
       base.forEach(function(b,ix){ if((b==='X'||b==='Fe'||b==='A') && abre[ix]) carga[ix]++; });
-      return {c:c, base:base, cells:base.slice(), s0:s0, desconhecido:desconhecido, manual:!(manual===undefined||manual===''||manual===null), forcada:false};
+      return {c:c, ftc:ftc, ftSug:ftSug, base:base, cells:base.slice(), s0:s0, desconhecido:desconhecido, manual:!(manual===undefined||manual===''||manual===null), forcada:false};
     });
     /* mínimo automático: equipe realmente disponível no período (quem está de férias o tempo todo não conta) */
     if(!cfg.minPersonalizado){
       var nEf = infos.filter(function(inf){ return inf.base.some(function(b){ return b==='T'||b==='FT'; }); }).length;
       cfg.minCover = Math.max(1, nEf - Math.ceil(nEf/7));
     }
+    /* regime 5x2: primeiro garante no máximo 5 dias trabalhados por semana (2 folgas); depois o laço abaixo garante o limite de 6 dias seguidos */
+    if(cfg.regime==='5x2'){ sfPassoSemanal(infos, {dias:dias, abre:abre, carga:carga, exW:exame, nPes:pessoas.length, minCover:cfg.minCover, regra:regra, hojeIso:hojeIso, cfg:cfg, rost:rost}); }
     /* quem tem mais dias seguidos acumulados escolhe primeiro */
     var ordem = infos.slice().sort(function(a,b){ return (b.s0 - a.s0) || String(a.c.nome).localeCompare(String(b.c.nome)); });
     ordem.forEach(function(inf){
@@ -5617,13 +5768,44 @@ function sfGerarPlano(ini, semanas, cidadeFiltro){
     });
     plano.cidades[cidade] = {cfg:cfg, abre:abre, nPessoas:pessoas.length};
     if(cfg.modo==='todos'){
-      var semLst = dias.filter(function(d){ var w = sfDow(d); return (w===0||w===6) && !(rost[cidade] && rost[cidade][d]); });
+      var sgC = plano.ftSug[cidade] || {}, nSug = Object.keys(sgC).filter(function(d){ return (sgC[d]||[]).length; }).length;
+      var semLst = dias.filter(function(d){ var w = sfDow(d); return (w===0||w===6) && !(rost[cidade] && rost[cidade][d]) && !((sgC[d]||[]).length); });
+      if(nSug) plano.avisos.push({t:'amarelo', m:cidade+': lista da força-tarefa SUGERIDA para '+nSug+' dia(s) de fim de semana (rodízio). Ela só passa a valer quando você clicar em Aplicar; confira antes e ajuste depois no Lançamento da força-tarefa, se precisar.'});
       if(semLst.length) plano.avisos.push({t:'amarelo', m:cidade+': sem lista da força-tarefa em '+semLst.slice(0,8).map(swDDMM).join(', ')+(semLst.length>8?' e mais '+(semLst.length-8):'')+' — nesses dias todos foram considerados de folga. Lance a lista de cada fim de semana para quem for trabalhar.'});
     }
-    infos.forEach(function(inf){ inf.cidade = cidade; plano.pessoas.push(inf); });
+    infos.forEach(function(inf){
+      inf.cidade = cidade; plano.pessoas.push(inf);
+      var antes0 = 0, q0; for(q0=sfSegunda(dias[0]); q0<dias[0]; q0=isoAddDias(q0,1)){ var c0 = sfCelula(inf.c, cfg, inf.ftc, rost, q0, hojeIso); if(c0==='T'||c0==='FT') antes0++; }
+      inf.antes0 = antes0; inf.maxSem = sfMaxSemana(inf.cells, dias, antes0, regra);
+      if(inf.semanaRuim) plano.avisos.push({t:'vermelho', m:inf.c.nome+': não foi possível manter 5 dias na semana de '+swDDMM(inf.semanaRuim[0])+' (dias só de força tarefa). Ajuste manualmente.'});
+    });
+    if(cfg.modo==='todos'){          /* todos folgam pelo menos 1 domingo por mês */
+      var mesesP = {}; dias.forEach(function(d){ mesesP[d.slice(0,7)] = 1; });
+      Object.keys(mesesP).forEach(function(m){
+        var doms = sfDomingosDoMes(m); if(doms.length<2) return;
+        var lm = sfFtMesCidade(cidade, m);
+        infos.forEach(function(inf){
+          var tr = doms.filter(function(d){ var ix = dias.indexOf(d); if(ix>-1) return inf.cells[ix]==='FT'; return (lm[d]||[]).indexOf(inf.c.nome)>-1; });
+          if(tr.length===doms.length) plano.avisos.push({t:'vermelho', m:inf.c.nome+': trabalha todos os domingos de '+nomeMes(m)+' — precisa folgar pelo menos 1 domingo no mês.'});
+        });
+      });
+    }
+    if(cfg.regime==='comp'){           /* compensação mensal: total de folgas no mês >= dias do mês × 2 ÷ 7 (arredonda para cima) */
+      var mesesC = {}; dias.forEach(function(d){ mesesC[d.slice(0,7)] = 1; });
+      Object.keys(mesesC).forEach(function(m){
+        var d1 = m+'-01', dN = isoAddDias(isoAddDias(d1,32).slice(0,7)+'-01',-1), nDias = +dN.slice(8);
+        if(dias.indexOf(d1)<0 || dias.indexOf(dN)<0) return;                 /* só avalia mês inteiro dentro do período */
+        var exig = Math.ceil(nDias*2/7);
+        infos.forEach(function(inf){
+          var f = 0; dias.forEach(function(d,ix){ if(d.slice(0,7)===m && (inf.cells[ix]==='X'||inf.cells[ix]==='F'||inf.cells[ix]==='Fe')) f++; });
+          if(f<exig) plano.avisos.push({t:'amarelo', m:inf.c.nome+': '+f+' folga(s) em '+nomeMes(m)+' — o regime de compensação exige pelo menos '+exig+'.'});
+        });
+      });
+    }
     if(pessoas.length===1) plano.avisos.push({t:'amarelo', m:cidade+': só há 1 colaborador ativo — qualquer folga deixa a cidade sem ninguém. Combine um substituto.'});
     if(semCobertura.length) plano.avisos.push({t:'vermelho', m:cidade+': abaixo da cobertura mínima ('+cfg.minCover+') em '+semCobertura.length+' dia(s): '+semCobertura.slice(0,6).map(function(x){return swDDMM(dias[x.i])+' ('+x.n+')';}).join(', ')+(semCobertura.length>6?'…':'')+'.'});
   });
+  if(sfDow(dias[dias.length-1])!==0) plano.avisos.push({t:'amarelo', m:'O período termina antes do domingo: a última semana pode ficar incompleta. Use períodos de semanas inteiras (segunda a domingo).'});
   plano.pessoas.forEach(function(inf){
     if(inf.forcada) plano.avisos.push({t:'vermelho', m:inf.c.nome+': já estava com '+inf.s0+' dias seguidos — folga colocada no 1º dia do período.'});
     if(inf.semSaida) plano.avisos.push({t:'vermelho', m:inf.c.nome+': não foi possível encaixar folga (dias seguidos de força tarefa). Ajuste manualmente.'});
@@ -5640,6 +5822,64 @@ function sfDescobertura(plano, cidade){
   });
   return out;
 }
+/* ===== CONTROLE DE DESCANSO SEMANAL (5x2) — semana de segunda a domingo ===== */
+function sfControleSemana(hojeIso){
+  var sg = sfSegunda(hojeIso), dias = [], i;
+  for(i=0;i<7;i++) dias.push(isoAddDias(sg,i));
+  if(isoAddDias(sg,6) < sfIniRegra()) return [];
+  var ft = sfFtMapa(sg, 7), rost = sfFtRoster(sg, 7);
+  var ativos = (state.colaboradores||[]).filter(function(c){ return (c.status||'Ativo')==='Ativo' && c.cidade; });
+  var cont = {}; ativos.forEach(function(c){ cont[c.cidade] = (cont[c.cidade]||0)+1; });
+  var out = [];
+  ativos.forEach(function(c){
+    var cfg = sfCfgCidade(c.cidade, cont[c.cidade]); if(cfg.regime!=='5x2') return;
+    var ftc = ft[c.nome] || {}, trab = [], livres = [];
+    dias.forEach(function(d){
+      var cl = sfCelula(c, cfg, ftc, rost, d, d<=hojeIso ? hojeIso : '');
+      if(cl==='T'||cl==='FT'){ trab.push(d); if(d>=hojeIso && cl==='T') livres.push(d); }
+    });
+    var fl = Math.max(0,trab.length-5);
+    out.push({c:c, trab:trab.length, falta:fl, livres:livres, semana:sg, estourou:(fl>0 && livres.length<fl), urgente:(fl>0 && livres.length<=fl+1)});
+  });
+  out.sort(function(a,b){ return (b.falta-a.falta) || (b.trab-a.trab) || String(a.c.nome).localeCompare(String(b.c.nome)); });
+  return out;
+}
+function renderControleSemanaHtml(){
+  var hoje = hojeLocal(), lista = sfControleSemana(hoje);
+  if(!lista.length) return '';
+  var ruins = lista.filter(function(x){ return x.falta>0; });
+  var h = '<div class="card" id="sf-ctrl-sem" style="margin-bottom:14px;border:1.5px solid '+(ruins.length?'var(--amber)':'var(--line)')+';">'+
+    '<div class="section-title" style="margin-bottom:4px;">📅 Controle de descanso semanal — 5x2 (EC 141/2026)</div>'+
+    '<div style="font-size:12px;color:var(--ink-soft);margin-bottom:8px;">Semana de '+dataParaDisplay(lista[0].semana)+' a '+dataParaDisplay(isoAddDias(lista[0].semana,6))+' (segunda a domingo). Máximo de <b>5 dias trabalhados</b> por pessoa (2 folgas). '+
+      'Conta os dias de funcionamento da cidade + força tarefa; folgas só previstas pela escala automática valem apenas para dias futuros.</div>'+
+    '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;"><span class="pill '+(ruins.length?'amber':'green')+'">'+(ruins.length?'🟠 '+ruins.length+' sem a 2ª folga nesta semana':'🟢 Todos com 2 folgas na semana')+'</span><span class="pill gray">'+lista.length+' colaborador(es) no 5x2</span></div>';
+  if(ruins.length){
+    h += '<div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:12.5px;"><thead><tr style="background:var(--teal);color:#fff;"><th style="padding:5px 8px;text-align:left;">Colaborador</th><th style="padding:5px 8px;text-align:left;">Cidade</th><th style="padding:5px 8px;">Trabalhados</th><th style="padding:5px 8px;text-align:left;">O que falta</th></tr></thead><tbody>'+
+      ruins.map(function(x){
+        return '<tr><td style="padding:5px 8px;font-weight:600;">'+esc(x.c.nome)+'</td><td style="padding:5px 8px;color:var(--ink-soft);">'+esc(x.c.cidade)+'</td><td style="padding:5px 8px;text-align:center;font-weight:700;color:var(--red);">'+x.trab+'/5</td>'+
+          '<td style="padding:5px 8px;font-size:11.5px;">Falta <b>'+x.falta+'</b> folga(s) nesta semana'+(x.livres.length?' — dias possíveis: '+x.livres.map(swDDMM).join(', '):' — nenhum dia livre restante (só dias já trabalhados)')+'.</td></tr>';
+      }).join('')+'</tbody></table></div>';
+  } else h += '<div style="font-size:12.5px;color:#276749;font-weight:600;">✅ Ninguém passa de 5 dias trabalhados nesta semana.</div>';
+  return h + '</div>';
+}
+/* ===== DIMENSIONAMENTO: equipe cadastrada x equipe necessária para manter o mínimo diário em 5x2 ===== */
+function renderDimensionamentoHtml(cidades, cont){
+  var h = '<div style="margin-top:10px;display:flex;flex-wrap:wrap;gap:10px;align-items:center;font-size:12px;"><label style="font-weight:600;">Vigência do 5x2 (EC 141/2026): '+
+    '<input id="sf-ec" type="date" value="'+esc(sfIniRegra())+'" onchange="window.__sfCfg(\'*\',\'ec141\',this.value)" style="border:1px solid var(--line);border-radius:7px;padding:3px 6px;font-size:12px;"></label>'+
+    '<span style="color:var(--ink-soft);">Semanas anteriores a essa data seguem a regra antiga (máx. 6 dias seguidos).</span></div>';
+  h += '<div style="font-weight:700;font-size:12.5px;margin:12px 0 4px;">📐 Dimensionamento: equipe cadastrada × necessária em 5x2</div>'+
+    '<div class="ind-wrap"><table class="ind-table" id="sf-dim"><thead><tr><th>Cidade</th><th>Equipe cadastrada</th><th>Mínimo/dia</th><th>Dias abertos/sem.</th><th>Necessária</th><th>Situação</th></tr></thead><tbody>'+
+    cidades.map(function(c){
+      var cfg = sfCfgCidade(c, cont[c]), dA = cfg.modo==='seg-sab' ? 6 : cfg.modo==='todos' ? 5 : 5, div = cfg.regime==='comp' ? 6 : 5;
+      var dem = cfg.minCover*dA + (cfg.modo==='todos' ? 2*sfFdsAlvo(c, cont[c]) : 0);
+      var nec = Math.ceil(dem/div);
+      var sit = !cfg.minPersonalizado ? '<span style="color:var(--ink-soft);">defina o mínimo por dia</span>' : (cont[c]>=nec ? '<span style="color:#276749;font-weight:700;">✅ suficiente</span>' : '<span style="color:var(--red);font-weight:700;">⚠️ faltam '+(nec-cont[c])+'</span>');
+      return '<tr><td><b>'+esc(c)+'</b></td><td>'+cont[c]+'</td><td>'+(cfg.minPersonalizado?cfg.minCover:'auto')+'</td><td>'+(cfg.modo==='todos'?'7 (fim de semana por lista)':dA)+'</td><td>'+(cfg.minPersonalizado?nec:'—')+'</td><td>'+sit+'</td></tr>';
+    }).join('')+'</tbody></table></div>'+
+    '<div style="font-size:11px;color:var(--ink-soft);margin-top:4px;">Necessária = (mínimo por dia × dias abertos) ÷ 5. Considera só os colaboradores ativos cadastrados no painel.</div>';
+  return h;
+}
+
 function renderSugFolgasHtml(){
   var hojeIso = hojeLocal();
   if(!state.sfIni) state.sfIni = hojeIso;
@@ -5648,23 +5888,26 @@ function renderSugFolgasHtml(){
   var cidadesAtivas = {}; ativos.forEach(function(c){ cidadesAtivas[c.cidade] = (cidadesAtivas[c.cidade]||0)+1; });
   var cidades = Object.keys(cidadesAtivas).sort();
   var h = '<div class="section-title" style="margin-bottom:6px;">🗓️ Sugestão de escala de folgas</div>'+
-    '<div style="font-size:12.5px;color:var(--ink-soft);margin-bottom:12px;">Gera folgas para que <b>ninguém trabalhe mais de 6 dias seguidos</b>, respeitando férias/atestados/folgas já lançados, os dias em que cada cidade funciona, a força tarefa e (quando possível) evitando dias com exame na Agenda. Você revisa, ajusta clicando nas células e só então aplica.</div>';
+    '<div style="font-size:12.5px;color:var(--ink-soft);margin-bottom:12px;">Regime <b>5x2 (EC 141/2026)</b>: gera folgas para que <b>ninguém trabalhe mais de 5 dias por semana (segunda a domingo) nem mais de 6 dias seguidos</b>, respeitando férias/atestados/folgas já lançados, os dias em que cada cidade funciona, a força tarefa e (quando possível) evitando dias com exame na Agenda. Você revisa, ajusta clicando nas células e só então aplica.</div>';
   if(!cidades.length){
     return h + '<div style="background:#FFF3CD;border:1px solid #FFD700;border-radius:10px;padding:14px;font-size:13px;color:#856404;">Cadastre colaboradores ativos (com cidade-base) na sub-aba <b>👥 Colaboradores</b> para gerar a escala.</div>';
   }
-  h += renderControle7Html();
+  h += renderControle7Html() + renderControleSemanaHtml();
   /* 1. funcionamento das cidades */
   h += '<details id="sf-cfg" style="background:#f8f8f8;border:1px solid var(--line);border-radius:10px;margin-bottom:12px;"'+(cidades.some(function(c){return !sfCfgCidade(c,cidadesAtivas[c]).configurada;})?' open':'')+'>'+
     '<summary style="cursor:pointer;padding:10px 14px;font-weight:700;font-size:13px;">⚙️ 1) Como cada cidade funciona <span style="font-weight:400;color:var(--ink-soft);">(confira antes de gerar)</span></summary><div style="padding:10px 14px;">'+
-    '<div class="ind-wrap"><table class="ind-table"><thead><tr><th>Cidade</th><th>Equipe ativa</th><th>Funcionamento</th><th>Mínimo em serviço por dia</th></tr></thead><tbody>'+
+    '<div class="ind-wrap"><table class="ind-table"><thead><tr><th>Cidade</th><th>Equipe ativa</th><th>Funcionamento</th><th>Mínimo em serviço por dia</th><th>Regime de descanso</th><th title="Só para cidades que abrem todos os dias: pessoas por dia de fim de semana na lista da força-tarefa">Fim de semana (pessoas/dia)</th></tr></thead><tbody>'+
     cidades.map(function(c){
       var cfg = sfCfgCidade(c, cidadesAtivas[c]);
       return '<tr><td><b>'+esc(c)+'</b>'+(cfg.configurada?'':' <span class="pill amber" title="Ainda usando o padrão. Confirme o funcionamento.">padrão</span>')+'</td><td>'+cidadesAtivas[c]+'</td>'+
         '<td><select id="sf-modo-'+esc(c)+'" onchange="window.__sfCfg(\''+esc(c)+'\',\'modo\',this.value)" style="padding:4px 6px;border:1px solid var(--line);border-radius:7px;font-size:12px;">'+
           SF_MODOS.map(function(m){return '<option value="'+m.id+'"'+(m.id===cfg.modo?' selected':'')+'>'+m.lb+'</option>';}).join('')+'</select></td>'+
-        '<td><input id="sf-min-'+esc(c)+'" type="number" min="0" max="'+cidadesAtivas[c]+'" value="'+(cfg.minPersonalizado?cfg.minCover:'')+'" placeholder="auto" title="Deixe vazio para o sistema calcular (equipe disponível menos 1 para cada 7 pessoas)" onchange="window.__sfCfg(\''+esc(c)+'\',\'minCover\',this.value)" style="width:64px;padding:4px;border:1px solid var(--line);border-radius:7px;font-size:12px;"></td></tr>';
+        '<td><input id="sf-min-'+esc(c)+'" type="number" min="0" max="'+cidadesAtivas[c]+'" value="'+(cfg.minPersonalizado?cfg.minCover:'')+'" placeholder="auto" title="Deixe vazio para o sistema calcular (equipe disponível menos 1 para cada 7 pessoas)" onchange="window.__sfCfg(\''+esc(c)+'\',\'minCover\',this.value)" style="width:64px;padding:4px;border:1px solid var(--line);border-radius:7px;font-size:12px;"></td>'+
+        '<td><select id="sf-reg-'+esc(c)+'" onchange="window.__sfCfg(\''+esc(c)+'\',\'regime\',this.value)" style="padding:4px 6px;border:1px solid var(--line);border-radius:7px;font-size:12px;max-width:210px;">'+
+          SF_REGIMES.map(function(r){return '<option value="'+r.id+'"'+(r.id===cfg.regime?' selected':'')+'>'+r.lb+'</option>';}).join('')+'</select></td>'+
+        '<td>'+(cfg.modo==='todos' ? '<input id="sf-fds-'+esc(c)+'" type="number" min="0" max="'+cidadesAtivas[c]+'" value="'+(cfg.fdsCover===null?'':cfg.fdsCover)+'" placeholder="auto ('+sfFdsAlvo(c,cidadesAtivas[c])+')" title="Pessoas por dia de sábado/domingo. Vazio = média das últimas listas lançadas" onchange="window.__sfCfg(\''+esc(c)+'\',\'fdsCover\',this.value)" style="width:78px;padding:4px;border:1px solid var(--line);border-radius:7px;font-size:12px;">' : '<span style="color:var(--ink-soft);">—</span>')+'</td></tr>';
     }).join('')+'</tbody></table></div>'+
-    '<div style="font-size:11px;color:var(--ink-soft);margin-top:6px;">Cidades de "segunda a sexta" descansam sábado e domingo naturalmente (a não ser que estejam na força tarefa). Nas que funcionam todos os dias (ex.: Recife), de segunda a sexta todos trabalham e no sábado/domingo trabalha <b>só quem está na lista da força tarefa</b> (sem lista lançada = todos de folga).</div></div></details>';
+    '<div style="font-size:11px;color:var(--ink-soft);margin-top:6px;">Cidades de "segunda a sexta" descansam sábado e domingo naturalmente (a não ser que estejam na força tarefa). Nas que funcionam todos os dias (ex.: Recife), de segunda a sexta todos trabalham e no sábado/domingo trabalha <b>só quem está na lista da força tarefa</b> (sem lista lançada = todos de folga). <b>Regime 5x2</b> é o padrão; <b>compensação mensal</b> só vale com acordo ou convenção coletiva.</div>'+renderDimensionamentoHtml(cidades, cidadesAtivas)+'</div></details>';
   /* 2. período */
   h += '<div class="card" style="margin-bottom:12px;"><div style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;">'+
     '<label style="font-size:12px;font-weight:600;">Início<input id="sf-ini" type="date" value="'+esc(state.sfIni)+'" onchange="window.__sfPeriodo()" style="display:block;border:1px solid var(--line);border-radius:7px;padding:5px 8px;font-size:12.5px;margin-top:2px;"></label>'+
@@ -5678,40 +5921,44 @@ function renderSugFolgasHtml(){
   if(!pl){ return h + '<div class="empty" style="padding:14px;">Clique em <b>Gerar sugestão</b>. Nada é gravado até você aplicar.</div>'; }
   /* 3. prévia */
   var estouros = pl.pessoas.filter(function(p){ return sfSeqMax(p.cells, p.s0) > 6; });
+  var exc5 = pl.pessoas.filter(function(p){ var cf = pl.cidades[p.cidade].cfg; return cf.regime==='5x2' && sfMaxSemana(p.cells, pl.dias, p.antes0, pl.regra) > 5; });
+  var nFT = 0, nPrev = 0, idsPl = {}; pl.pessoas.forEach(function(p){ idsPl[p.c.id] = 1; });
+  Object.keys(pl.ftSug||{}).forEach(function(cid){ Object.keys(pl.ftSug[cid]).forEach(function(d){ if((pl.ftSug[cid][d]||[]).length) nFT++; }); });
+  (state.ausencias||[]).forEach(function(a){ if(a.origem==='escala-auto' && idsPl[a.colaboradorId] && a.inicio>=hojeIso && a.inicio>=pl.dias[0] && a.inicio<=pl.dias[pl.dias.length-1]) nPrev++; });
   var nFolgas = pl.pessoas.reduce(function(sm,p){ return sm + p.cells.filter(function(c){return c==='F';}).length; },0);
   h += '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px;">'+
-    (estouros.length ? '<span class="pill red" id="sf-status">⚠️ '+estouros.length+' colaborador(es) acima de 6 dias seguidos</span>' : '<span class="pill green" id="sf-status">✅ Ninguém passa de 6 dias seguidos</span>')+
-    '<span class="pill gray">'+nFolgas+' folga(s) a lançar</span><span style="flex:1"></span>'+
+    ((estouros.length||exc5.length) ? '<span class="pill red" id="sf-status">⚠️ '+(estouros.length?estouros.length+' acima de 6 dias seguidos':'')+(estouros.length&&exc5.length?' · ':'')+(exc5.length?exc5.length+' acima de 5 dias na semana':'')+'</span>' : '<span class="pill green" id="sf-status">✅ Ninguém passa de 6 dias seguidos nem de 5 por semana</span>')+
+    '<span class="pill gray">'+nFolgas+' folga(s) a lançar</span>'+(nFT?'<span class="pill teal" id="sf-nft">'+nFT+' dia(s) de lista da força-tarefa a gravar</span>':'')+(nPrev?'<span class="pill amber" id="sf-nprev" title="Folgas previstas por uma escala automática anterior, ainda não confirmadas, serão substituídas">substitui '+nPrev+' folga(s) prevista(s) antiga(s)</span>':'')+'<span style="flex:1"></span>'+
     '<button class="btn btn-ghost" onclick="window.__sfCSV()">⬇️ Exportar Excel (XLSX)</button>'+
-    '<button class="btn btn-primary" id="sf-aplicar" onclick="window.__sfAplicar()"'+(nFolgas?'':' disabled')+'>✅ 3) Aplicar '+nFolgas+' folga(s)</button></div>';
+    '<button class="btn btn-primary" id="sf-aplicar" onclick="window.__sfAplicar()"'+((nFolgas||nFT)?'':' disabled')+'>✅ 3) Aplicar '+nFolgas+' folga(s)'+(nFT?' + '+nFT+' lista(s) FT':'')+'</button></div>';
   if(pl.avisos.length){
     h += '<div style="margin-bottom:10px;">'+pl.avisos.map(function(a){
       return '<div style="font-size:12px;padding:6px 10px;border-radius:8px;margin-bottom:4px;'+(a.t==='vermelho'?'background:var(--red-soft);color:var(--red);':'background:var(--amber-soft);color:var(--amber-dk);')+'">'+(a.t==='vermelho'?'⚠️ ':'ℹ️ ')+esc(a.m)+'</div>';
     }).join('')+'</div>';
   }
   var legenda = '<div style="font-size:11px;color:var(--ink-soft);margin:4px 0 10px;">'+
-    '<span class="sf-c sf-T">T</span> trabalha · <span class="sf-c sf-F">F</span> folga sugerida (clique para tirar/colocar) · <span class="sf-c sf-Fe">F</span> folga já lançada · <span class="sf-c sf-A">A</span> férias/atestado/licença · <span class="sf-c sf-X">·</span> cidade fechada · <span class="sf-c sf-FT">FT</span> força tarefa</div>';
+    '<span class="sf-c sf-T">T</span> trabalha · <span class="sf-c sf-F">F</span> folga sugerida (clique para tirar/colocar) · <span class="sf-c sf-Fe">F</span> folga já lançada · <span class="sf-c sf-A">A</span> férias/atestado/licença · <span class="sf-c sf-X">·</span> cidade fechada · <span class="sf-c sf-FT">FT</span> força tarefa · <span class="sf-c sf-FT sf-FTs">FT</span> força tarefa <b>sugerida</b> (rodízio, ainda não gravada)</div>';
   h += legenda;
   var porCid = {}; pl.pessoas.forEach(function(p){ (porCid[p.cidade] = porCid[p.cidade]||[]).push(p); });
   Object.keys(porCid).sort().forEach(function(cid){
     var cfg = pl.cidades[cid].cfg, cob = sfDescobertura(pl, cid);
     h += '<div class="card" style="margin-bottom:12px;"><div class="section-title" style="font-size:13.5px;">'+esc(cid)+' <span style="font-weight:400;font-size:11.5px;color:var(--ink-soft);">· '+esc((SF_MODOS.filter(function(m){return m.id===cfg.modo;})[0]||{}).lb)+' · mínimo '+cfg.minCover+' em serviço'+(cfg.minPersonalizado?'':' (automático)')+'</span></div>'+
       '<div class="ind-wrap"><table class="sf-table"><thead><tr><th class="sf-nome">Colaborador</th><th title="Dias seguidos já trabalhados até o início (edite se souber)">Já vinha</th>'+
-      pl.dias.map(function(d,ix){ var dw = sfDow(d); return '<th class="'+((dw===0||dw===6)?'sf-fds':'')+(ix%7===0?' sf-semana':'')+'" title="'+esc(dataParaDisplay(d))+'">'+['D','S','T','Q','Q','S','S'][dw]+'<div>'+d.slice(8)+'</div></th>'; }).join('')+
-      '<th>Máx.</th><th>Folgas</th></tr></thead><tbody>'+
+      pl.dias.map(function(d,ix){ var dw = sfDow(d); return '<th class="'+((dw===0||dw===6)?'sf-fds':'')+(dw===1?' sf-semana':'')+'" title="'+esc(dataParaDisplay(d))+'">'+['D','S','T','Q','Q','S','S'][dw]+'<div>'+d.slice(8)+'</div></th>'; }).join('')+
+      '<th>Máx.</th><th title="Máximo de dias trabalhados em uma semana (segunda a domingo)">Sem.</th><th>Folgas</th></tr></thead><tbody>'+
       porCid[cid].map(function(p){
-        var mx = sfSeqMax(p.cells, p.s0);
+        var mx = sfSeqMax(p.cells, p.s0), msem = sfMaxSemana(p.cells, pl.dias, p.antes0, pl.regra), r5 = pl.cidades[p.cidade].cfg.regime==='5x2';
         return '<tr><td class="sf-nome" title="'+esc(p.c.funcao||'')+'">'+esc(p.c.nome)+'</td>'+
           '<td><input type="number" min="0" max="30" class="sf-s0" id="sf-s0-'+esc(p.c.id)+'" value="'+(p.manual?p.s0:'')+'" placeholder="'+(p.desconhecido?'?':p.s0)+'" onchange="window.__sfS0(\''+esc(p.c.id)+'\',this.value)" title="'+(p.desconhecido?'Sem folga registrada nos últimos 7 dias: informe quantos dias seguidos já trabalhou':'Calculado pelo histórico')+'"></td>'+
           p.cells.map(function(c,ix){
             var dw = sfDow(pl.dias[ix]);
             var lb = c==='T'?'T':c==='F'||c==='Fe'?'F':c==='A'?'A':c==='X'?'·':c==='FT'?'FT':c;
             var edit = (c==='T'||c==='F') ? ' onclick="window.__sfToggle(\''+esc(p.c.id)+'\','+ix+')" style="cursor:pointer;"' : '';
-            return '<td class="sf-c sf-'+c+((dw===0||dw===6)?' sf-fds':'')+(ix%7===0?' sf-semana':'')+'" id="sf-cell-'+esc(p.c.id)+'-'+ix+'"'+edit+'>'+lb+'</td>';
+            return '<td class="sf-c sf-'+c+((c==='FT' && p.ftSug && p.ftSug[pl.dias[ix]])?' sf-FTs':'')+((dw===0||dw===6)?' sf-fds':'')+(dw===1?' sf-semana':'')+'" id="sf-cell-'+esc(p.c.id)+'-'+ix+'"'+edit+'>'+lb+'</td>';
           }).join('')+
-          '<td class="sf-max'+(mx>6?' sf-bad':'')+'" id="sf-max-'+esc(p.c.id)+'">'+mx+'</td><td>'+p.cells.filter(function(c){return c==='F';}).length+'</td></tr>';
+          '<td class="sf-max'+(mx>6?' sf-bad':'')+'" id="sf-max-'+esc(p.c.id)+'">'+mx+'</td><td class="sf-max'+((r5&&msem>5)?' sf-bad':'')+'" id="sf-sem-'+esc(p.c.id)+'">'+msem+'</td><td>'+p.cells.filter(function(c){return c==='F';}).length+'</td></tr>';
       }).join('')+
-      '<tr class="sf-cob"><td class="sf-nome">Em serviço</td><td></td>'+cob.map(function(n){ if(n===null) return '<td class="sf-c sf-X">·</td>'; return '<td class="sf-c'+(n<cfg.minCover?' sf-bad':'')+'">'+n+'</td>'; }).join('')+'<td></td><td></td></tr>'+
+      '<tr class="sf-cob"><td class="sf-nome">Em serviço</td><td></td>'+cob.map(function(n){ if(n===null) return '<td class="sf-c sf-X">·</td>'; return '<td class="sf-c'+(n<cfg.minCover?' sf-bad':'')+'">'+n+'</td>'; }).join('')+'<td></td><td></td><td></td></tr>'+
       '</tbody></table></div></div>';
   });
   return h;
@@ -5719,8 +5966,15 @@ function renderSugFolgasHtml(){
 window.__sfCfg = async function(cidade, campo, valor){
   if(!state.metaConfig) state.metaConfig = {};
   if(!state.metaConfig.escalaCidade) state.metaConfig.escalaCidade = {};
+  if(campo==='ec141'){
+    if(/^\d{4}-\d\d-\d\d$/.test(valor||'')) state.metaConfig.ec141Inicio = valor; else delete state.metaConfig.ec141Inicio;
+    await storageSet('meta-config', JSON.stringify(state.metaConfig), true);
+    state.sfPlano = null; showToast('✅ Vigência do 5x2 salva. Gere a sugestão novamente.'); renderGestaoTab(); return;
+  }
   var c = state.metaConfig.escalaCidade[cidade] || (state.metaConfig.escalaCidade[cidade] = {});
   if(campo==='modo'){ c.modo = valor; }
+  else if(campo==='regime'){ c.regime = (valor==='comp'?'comp':'5x2'); if(!c.modo) c.modo = sfCfgCidade(cidade,1).modo; }
+  else if(campo==='fdsCover'){ var nf = parseInt(valor,10); if(isNaN(nf)||nf<0){ delete c.fdsCover; } else c.fdsCover = nf; if(!c.modo) c.modo = sfCfgCidade(cidade,1).modo; }
   else { var nv = parseInt(valor,10); if(isNaN(nv)||nv<0){ delete c.minCover; } else c.minCover = nv; if(!c.modo) c.modo = sfCfgCidade(cidade,1).modo; }
   await storageSet('meta-config', JSON.stringify(state.metaConfig), true);
   state.sfPlano = null;
@@ -5756,33 +6010,62 @@ window.__sfToggle = function(colabId, ix){
 };
 window.__sfAplicar = async function(){
   var pl = state.sfPlano; if(!pl) return;
-  var quem = state.perfil.nome+' ('+state.perfil.papel+')', novas = 0;
+  var quem = state.perfil.nome+' ('+state.perfil.papel+')', novas = 0, subst = 0, listas = 0;
+  var hojeIso = hojeLocal(), ini = pl.dias[0], fim = pl.dias[pl.dias.length-1];
   state.ausencias = state.ausencias||[];
+  /* 1) folgas previstas por uma escala automática anterior (ainda não confirmadas) dentro do período e das pessoas do plano são substituídas */
+  var ids = {}; pl.pessoas.forEach(function(p){ ids[p.c.id] = 1; });
+  var antigas = state.ausencias.filter(function(a){ return a.origem==='escala-auto' && ids[a.colaboradorId] && a.inicio>=hojeIso && a.inicio>=ini && a.inicio<=fim; });
+  /* 2) listas de força-tarefa sugeridas só entram onde não há lista lançada */
+  var ftNovas = [];
+  Object.keys(pl.ftSug||{}).forEach(function(cid){
+    Object.keys(pl.ftSug[cid]).forEach(function(d){
+      var nomes = pl.ftSug[cid][d]||[]; if(!nomes.length || d<hojeIso) return;
+      var esc = (state.gestaoEscala && state.gestaoEscala[dataParaMes(d)]) || {};
+      var ex = esc[d+'_c_'+cid]; if(Array.isArray(ex) && ex.length) return;
+      ftNovas.push({cid:cid, d:d, nomes:nomes});
+    });
+  });
+  var novasAus = [];
   pl.pessoas.forEach(function(p){
     p.cells.forEach(function(c,ix){
       if(c!=='F') return;
-      var d = pl.dias[ix];
-      if(sfAusenciaNoDia(p.c.id, d)) return;                    /* já existe folga/ausência nesse dia */
-      state.ausencias.push({
+      var d = pl.dias[ix]; if(d<hojeIso) return;
+      if(sfAusenciaNoDia(p.c.id, d, hojeIso)) return;           /* já existe folga lançada/ausência (previstas antigas não contam) */
+      novasAus.push({
         id:'AUS'+Date.now().toString(36).toUpperCase()+Math.random().toString(36).slice(2,5).toUpperCase(),
         colaboradorId:p.c.id, tipo:'Folga', inicio:d, fim:d, substitutoId:'', impacto:'Nenhum',
-        obs:'Escala sugerida automaticamente (máx. 6 dias seguidos)', origem:'escala-auto', criadoPor:quem, criadoEm:nowStr()
+        obs:'Escala sugerida automaticamente (5x2 — EC 141/2026)', origem:'escala-auto', criadoPor:quem, criadoEm:nowStr()
       });
-      novas++;
     });
   });
-  if(!novas){ showToast('Não há folgas novas para lançar.'); return; }
+  if(!novasAus.length && !ftNovas.length){ showToast('Não há folgas novas nem listas de força-tarefa para gravar.'); return; }
+  var msg = 'Aplicar a escala sugerida?\n\n• '+novasAus.length+' folga(s) prevista(s) nova(s)'+(antigas.length?'\n• '+antigas.length+' folga(s) prevista(s) antiga(s) (não confirmadas) serão substituídas':'')+(ftNovas.length?'\n• '+ftNovas.length+' dia(s) de lista de força-tarefa serão gravados (só onde não há lista)':'')+'\n\nFolgas lançadas manualmente não são alteradas.';
+  if(typeof window.confirm === 'function' && !window.confirm(msg)) return;
+  var antes = state.ausencias.slice();
+  var setAnt = {}; antigas.forEach(function(a){ setAnt[a.id] = 1; });
+  state.ausencias = state.ausencias.filter(function(a){ return !setAnt[a.id]; }).concat(novasAus);
+  subst = antigas.length; novas = novasAus.length;
   var ok = await storageSet('ausencias-lista', JSON.stringify(state.ausencias), true);
-  if(ok===false){ showToast('⚠️ Não foi possível salvar agora. Tente novamente.'); return; }
+  if(ok===false){ state.ausencias = antes; showToast('⚠️ Não foi possível salvar agora. Tente novamente.'); return; }
+  if(ftNovas.length){
+    if(!state.gestaoEscala) state.gestaoEscala = {};
+    ftNovas.forEach(function(x){
+      var m = dataParaMes(x.d); if(!state.gestaoEscala[m]) state.gestaoEscala[m] = {};
+      state.gestaoEscala[m][x.d+'_c_'+x.cid] = x.nomes.slice(); listas++;
+    });
+    var ok2 = await storageSet('gestao-escala', JSON.stringify(state.gestaoEscala), true);
+    if(ok2===false) showToast('⚠️ Folgas salvas, mas não foi possível gravar as listas de força-tarefa. Tente aplicar de novo.');
+  }
   state.sfPlano = null;
-  showToast('✅ '+novas+' folga(s) lançada(s) em Ausências.');
+  showToast('✅ '+novas+' folga(s) lançada(s)'+(subst?' ('+subst+' prevista(s) antiga(s) substituída(s))':'')+(listas?' e '+listas+' lista(s) de força-tarefa gravada(s)':'')+'.');
   renderGestaoTab();
 };
 window.__sfCSV = function(){
   var pl = state.sfPlano; if(!pl){ showToast('Gere a sugestão primeiro.'); return; }
-  var rows = [['Cidade','Colaborador','Função'].concat(pl.dias.map(function(d){ return dataParaDisplay(d)+' '+['dom','seg','ter','qua','qui','sex','sáb'][sfDow(d)]; })).concat(['Máx. dias seguidos','Folgas sugeridas'])];
+  var rows = [['Cidade','Colaborador','Função'].concat(pl.dias.map(function(d){ return dataParaDisplay(d)+' '+['dom','seg','ter','qua','qui','sex','sáb'][sfDow(d)]; })).concat(['Máx. dias seguidos','Máx. dias na semana','Folgas sugeridas'])];
   pl.pessoas.forEach(function(p){
-    rows.push([p.cidade, p.c.nome, p.c.funcao||''].concat(p.cells.map(function(c){ return c==='T'?'Trabalha':c==='F'?'FOLGA (sugerida)':c==='Fe'?'Folga (lançada)':c==='A'?'Ausência':c==='X'?'Fechado':c==='FT'?'Força tarefa':c; })).concat([sfSeqMax(p.cells,p.s0), p.cells.filter(function(c){return c==='F';}).length]));
+    rows.push([p.cidade, p.c.nome, p.c.funcao||''].concat(p.cells.map(function(c,ix){ return c==='T'?'Trabalha':c==='F'?'FOLGA (sugerida)':c==='Fe'?'Folga (lançada)':c==='A'?'Ausência':c==='X'?'Fechado':c==='FT'?((p.ftSug&&p.ftSug[pl.dias[ix]])?'Força tarefa (sugerida)':'Força tarefa'):c; })).concat([sfSeqMax(p.cells,p.s0), sfMaxSemana(p.cells, pl.dias, p.antes0, pl.regra), p.cells.filter(function(c){return c==='F';}).length]));
   });
   downloadPlanilha(rows, 'escala-folgas-'+pl.ini+'.xlsx', {aba:'Escala de folgas'});
 };
