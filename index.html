@@ -727,7 +727,7 @@ window.__tentarReconectar = async function(){
     _ocultarBannerConexao();
     showToast('✅ Conexão restaurada! Sincronizando dados locais…');
     /* reenvia para Supabase qualquer dado salvo localmente durante a indisponibilidade */
-    var SK_ALL = ['chamados-lista','planejamento-lista','categoria-labels','semanas-lista','veiculos-lista','diarios-lista','usuarios-lista','checkins-lista','meta-config','demandas-lista','plan-acesso','colaboradores-lista','ausencias-lista','ocorrencias-lista','habilidades-lista','gestao-escala','bate-volta-lista','checklists-troca','metas-categoria','painel-demandas'];
+    var SK_ALL = ['chamados-lista','planejamento-lista','categoria-labels','semanas-lista','veiculos-lista','diarios-lista','usuarios-lista','checkins-lista','meta-config','demandas-lista','plan-acesso','colaboradores-lista','ausencias-lista','ocorrencias-lista','habilidades-lista','gestao-escala','bate-volta-lista','checklists-troca','metas-categoria','painel-demandas','escala-manual'];
     var enviados = 0;
     for(var ki=0; ki<SK_ALL.length; ki++){
       var k = SK_ALL[ki];
@@ -809,6 +809,7 @@ async function init(){
   var ge = await storageGet('gestao-escala', true);
   state.gestaoEscala = ge ? JSON.parse(ge) : {};
   state.planFds = state.gestaoEscala['__planFds'] || {};
+  try{ sfCarregaManual(await storageGet('escala-manual', true)); }catch(_){}
   var bv = await storageGet('bate-volta-lista', true);
   state.bateVoltas = bv ? JSON.parse(bv) : [];
   var ck = await storageGet('checklists-troca', true);
@@ -1135,6 +1136,7 @@ window.__sincronizar = async function(silent){
   }
   if(bv2){ state.bateVoltas    = JSON.parse(bv2); }
   if(pa2){ state.planAcesso    = JSON.parse(pa2); }
+  try{ sfCarregaManual(await storageGet('escala-manual', true)); }catch(_){}
   var ck2 = await storageGet('checklists-troca', true);
   if(ck2){ try{ state.checklistsTroca = ckLimpa(JSON.parse(ck2)); }catch(_){} }
   var mc2 = await storageGet('metas-categoria', true);
@@ -5710,11 +5712,30 @@ function sfMaxSemana(cells, dias, antesPrimeira, regra){
   return mx;
 }
 
+/* alterações manuais da escala sugerida (bordas azuis) ficam gravadas no banco e valem para todos os dispositivos */
+function sfCarregaManual(raw){
+  if(!raw) return;
+  var o = null; try{ o = JSON.parse(raw); }catch(e){ return; }
+  if(!o || typeof o!=='object') return;
+  state.sfManual = o.cells || {}; state.sfFtFix = o.ftFix || {};
+  state.sfSalvo = {ini:o.ini||'', sem:o.sem||0, cid:o.cid||''};
+  if(o.ini && o.sem && isoAddDias(o.ini, o.sem*7-1) >= hojeLocal() && !state.sfPlano){ state.sfIni = o.ini; state.sfSem = o.sem; state.sfCid = o.cid||''; }
+}
+function sfSalvaManual(){
+  var hoje = hojeLocal(), cells = {}, fix = {};
+  Object.keys(state.sfManual||{}).forEach(function(k){ if(k.split('|')[1] >= hoje) cells[k] = state.sfManual[k]; });
+  Object.keys(state.sfFtFix||{}).forEach(function(c){ Object.keys(state.sfFtFix[c]||{}).forEach(function(d){ if(d>=hoje){ (fix[c] = fix[c]||{})[d] = state.sfFtFix[c][d]; } }); });
+  state.sfManual = cells; state.sfFtFix = fix;
+  var pl = state.sfPlano;
+  var o = {cells:cells, ftFix:fix, ini:pl?pl.ini:(state.sfIni||''), sem:pl?pl.semanas:(state.sfSem||0), cid:state.sfCid||'', por:state.perfil?state.perfil.nome:'', em:nowStr()};
+  state.sfSalvo = {ini:o.ini, sem:o.sem, cid:o.cid};
+  storageSet('escala-manual', JSON.stringify(o), true).then(function(ok){ if(ok===false) showToast('⚠️ Não foi possível gravar suas alterações da escala agora.'); });
+}
 /* assinatura dos dados que alimentam a escala sugerida: se mudar (folga lançada, lista da FT, agenda, equipe, configuração), a sugestão se refaz sozinha */
 function sfAssin(){
   var str = '';
   try{
-    str = JSON.stringify([state.ausencias, state.gestaoEscala, (state.colaboradores||[]).map(function(c){ return [c.id,c.nome,c.cidade,c.status,c.funcao]; }), state.metaConfig, state.semanas, state.sfS0||{}]);
+    str = JSON.stringify([state.ausencias, state.gestaoEscala, (state.colaboradores||[]).map(function(c){ return [c.id,c.nome,c.cidade,c.status,c.funcao]; }), state.metaConfig, state.semanas, state.sfS0||{}, state.sfManual||{}, state.sfFtFix||{}]);
   }catch(e){ return ''; }
   var h = 5381, i; for(i=0;i<str.length;i++){ h = ((h<<5)+h + str.charCodeAt(i)) | 0; }
   return str.length+':'+h;
@@ -5923,6 +5944,9 @@ function renderSugFolgasHtml(){
   var hojeIso = hojeLocal();
   /* houve folga/ausência/lista lançada desde que a sugestão foi gerada? refaz sozinha, mantendo as alterações manuais */
   var sfAtualizou = false;
+  if(!state.sfPlano && state.sfSalvo && state.sfSalvo.ini && state.sfSalvo.sem && (Object.keys(state.sfManual||{}).length || Object.keys(state.sfFtFix||{}).length)){
+    try{ state.sfIni = state.sfSalvo.ini; state.sfSem = state.sfSalvo.sem; state.sfCid = state.sfSalvo.cid||''; state.sfPlano = sfGerarPlano(state.sfIni, state.sfSem, state.sfCid, {cells:state.sfManual||{}, ftFix:state.sfFtFix||{}}); }catch(eSv){ /* sem plano salvo */ }
+  }
   if(state.sfPlano && state.sfPlano.sig && state.sfPlano.sig !== sfAssin()){
     try{ state.sfPlano = sfGerarPlano(state.sfPlano.ini, state.sfPlano.semanas, state.sfCid||'', {cells:state.sfManual||{}, ftFix:state.sfFtFix||{}}); sfAtualizou = true; }catch(eAt){ /* mantém a anterior */ }
   }
@@ -6056,12 +6080,14 @@ window.__sfGerar = function(){
   if(c) state.sfCid = c.value;
   state.sfManual = {}; state.sfFtFix = {};          /* gerar de novo = recomeça sem alterações manuais */
   state.sfPlano = sfGerarPlano(state.sfIni, state.sfSem, state.sfCid||'', {cells:{}, ftFix:{}});
+  sfSalvaManual();
   renderGestaoTab();
 };
 /* recalcula o plano mantendo as alterações do usuário (o resto da escala se ajusta sozinho em volta delas) */
 function sfRegerar(){
   var pl = state.sfPlano; if(!pl) return;
   state.sfPlano = sfGerarPlano(pl.ini, pl.semanas, state.sfCid||'', {cells:state.sfManual||{}, ftFix:state.sfFtFix||{}});
+  sfSalvaManual();
   renderGestaoTab();
 }
 window.__sfLimpaManual = function(){ state.sfManual = {}; state.sfFtFix = {}; sfRegerar(); showToast('Alterações manuais desfeitas — escala recalculada.'); };
@@ -6141,7 +6167,9 @@ window.__sfAplicar = async function(){
     var ok2 = await storageSet('gestao-escala', JSON.stringify(state.gestaoEscala), true);
     if(ok2===false) showToast('⚠️ Folgas salvas, mas não foi possível gravar as listas de força-tarefa. Tente aplicar de novo.');
   }
-  state.sfPlano = null;
+  Object.keys(state.sfManual||{}).forEach(function(k){ if(state.sfManual[k]==='F') delete state.sfManual[k]; });
+  state.sfFtFix = {};
+  state.sfPlano = null; sfSalvaManual();
   showToast('✅ '+novas+' folga(s) lançada(s)'+(subst?' ('+subst+' prevista(s) antiga(s) substituída(s))':'')+(listas?' e '+listas+' lista(s) de força-tarefa gravada(s)':'')+'.');
   renderGestaoTab();
 };
