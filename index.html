@@ -4140,6 +4140,19 @@ function renderOverviewCore(){
       c7.slice(0,5).map(function(x){ return esc(x.c.nome)+' ('+(x.mais?'14+':x.seq)+' dias)'; }).join(' | ')+(c7.length>5?' …':'')+'</div></div><button class="x" onclick="window.__ir7dia()">ver controle</button></div></div>';
   }
 
+  /* 🚗 motoristas/veículos da agenda: conflitos hoje e amanhã */
+  var amanhaIso = isoAddDias(hoje, 1), ckMsgs = [];
+  try{
+    [hoje, amanhaIso].forEach(function(dd){
+      var an = ckAnalisaDia(dd);
+      Object.keys(an.porCidade).forEach(function(cid){ an.porCidade[cid].forEach(function(a){ if(a.t==='vermelho') ckMsgs.push((dd===hoje?'hoje':'amanhã')+' · '+cid+': '+a.m.replace(/^Cat\. \w: /,'')); }); });
+    });
+  }catch(eck){ ckMsgs = []; }
+  if(ckMsgs.length){
+    html += '<div style="margin-bottom:14px;" id="ov-motoristas"><div class="alert-banner" style="background:var(--red-soft);border-color:#E8B6AC;color:var(--red);">🚗 <div><b>'+ckMsgs.length+' conflito(s) de motorista/veículo na agenda (hoje e amanhã).</b><div style="font-weight:400;margin-top:2px;">'+
+      ckMsgs.slice(0,3).map(esc).join(' | ')+(ckMsgs.length>3?' …':'')+'</div></div><button class="x" onclick="window.__setTab(\'checkin\')">abrir check-in</button></div></div>';
+  }
+
   /* 📅 5x2: quem precisa folgar nos próximos dias para não passar de 5 dias na semana */
   var cs5 = []; try{ cs5 = sfControleSemana(hoje).filter(function(x){ return x.urgente; }); }catch(e5){ cs5 = []; }
   if(cs5.length){
@@ -5695,7 +5708,7 @@ function sfGerarPlano(ini, semanas, cidadeFiltro){
   var hojeIso = hojeLocal(), regra = sfIniRegra(), exCache = {};
   var ativos = (state.colaboradores||[]).filter(function(c){ return (c.status||'Ativo')==='Ativo' && c.cidade && (!cidadeFiltro || c.cidade===cidadeFiltro); });
   var porCidade = {}; ativos.forEach(function(c){ (porCidade[c.cidade] = porCidade[c.cidade]||[]).push(c); });
-  var plano = {ini:ini, semanas:semanas, dias:dias, cidades:{}, pessoas:[], avisos:[], ftSug:{}, regra:regra};
+  var plano = {ini:ini, semanas:semanas, dias:dias, cidades:{}, pessoas:[], avisos:[], ftSug:{}, regra:regra, rost:rost};
   Object.keys(porCidade).sort().forEach(function(cidade){
     var pessoas = porCidade[cidade].slice().sort(function(a,b){ return String(a.nome).localeCompare(String(b.nome)); });
     var cfg = sfCfgCidade(cidade, pessoas.length);
@@ -5943,7 +5956,7 @@ function renderSugFolgasHtml(){
     }).join('')+'</div>';
   }
   var legenda = '<div style="font-size:11px;color:var(--ink-soft);margin:4px 0 10px;">'+
-    '<span class="sf-c sf-T">T</span> trabalha · <span class="sf-c sf-F">F</span> folga sugerida (clique para tirar/colocar) · <span class="sf-c sf-Fe">F</span> folga já lançada · <span class="sf-c sf-A">A</span> férias/atestado/licença · <span class="sf-c sf-X">·</span> cidade fechada · <span class="sf-c sf-FT">FT</span> força tarefa · <span class="sf-c sf-FT sf-FTs">FT</span> força tarefa <b>sugerida</b> (rodízio, ainda não gravada)</div>';
+    '<span class="sf-c sf-T">T</span> trabalha · <span class="sf-c sf-F">F</span> folga sugerida (clique para tirar/colocar) · <span class="sf-c sf-Fe">F</span> folga já lançada · <span class="sf-c sf-A">A</span> férias/atestado/licença · <span class="sf-c sf-X">·</span> cidade fechada · <span class="sf-c sf-FT">FT</span> força tarefa · <span class="sf-c sf-FT sf-FTs">FT</span> força tarefa <b>sugerida</b> (rodízio, ainda não gravada) · <b>em Recife, clique em FT ou · no sábado/domingo para tirar/colocar alguém na força-tarefa</b> (só em dias sem lista lançada)</div>';
   h += legenda;
   var porCid = {}; pl.pessoas.forEach(function(p){ (porCid[p.cidade] = porCid[p.cidade]||[]).push(p); });
   Object.keys(porCid).sort().forEach(function(cid){
@@ -5959,7 +5972,10 @@ function renderSugFolgasHtml(){
           p.cells.map(function(c,ix){
             var dw = sfDow(pl.dias[ix]);
             var lb = c==='T'?'T':c==='F'||c==='Fe'?'F':c==='A'?'A':c==='X'?'·':c==='FT'?'FT':c;
-            var edit = (c==='T'||c==='F') ? ' onclick="window.__sfToggle(\''+esc(p.c.id)+'\','+ix+')" style="cursor:pointer;"' : '';
+            var dIx = pl.dias[ix], cfgP = pl.cidades[p.cidade].cfg;
+            var ftEdit = (cfgP.modo==='todos' && (dw===0||dw===6) && (c==='FT'||c==='X') && dIx>=hojeIso && !(pl.rost && pl.rost[p.cidade] && pl.rost[p.cidade][dIx]));
+            var edit = (c==='T'||c==='F') ? ' onclick="window.__sfToggle(\''+esc(p.c.id)+'\','+ix+')" style="cursor:pointer;"'
+                     : ftEdit ? ' onclick="window.__sfFT(\''+esc(p.c.id)+'\','+ix+')" style="cursor:pointer;" title="'+(c==='FT'?'Clique para tirar da força-tarefa':'Clique para colocar na força-tarefa')+'"' : '';
             return '<td class="sf-c sf-'+c+((c==='FT' && p.ftSug && p.ftSug[pl.dias[ix]])?' sf-FTs':'')+((dw===0||dw===6)?' sf-fds':'')+(dw===1?' sf-semana':'')+'" id="sf-cell-'+esc(p.c.id)+'-'+ix+'"'+edit+'>'+lb+'</td>';
           }).join('')+
           '<td class="sf-max'+(mx>6?' sf-bad':'')+'" id="sf-max-'+esc(p.c.id)+'">'+mx+'</td><td class="sf-max'+((r5&&msem>5)?' sf-bad':'')+'" id="sf-sem-'+esc(p.c.id)+'">'+msem+'</td><td>'+p.cells.filter(function(c){return c==='F';}).length+'</td></tr>';
@@ -6012,6 +6028,26 @@ window.__sfToggle = function(colabId, ix){
   var pl = state.sfPlano; if(!pl) return;
   var p = pl.pessoas.filter(function(x){return x.c.id===colabId;})[0]; if(!p) return;
   if(p.cells[ix]==='T') p.cells[ix] = 'F'; else if(p.cells[ix]==='F') p.cells[ix] = 'T'; else return;
+  renderGestaoTab();
+};
+/* alterar quem está na força-tarefa (fim de semana, cidades que abrem todos os dias) dentro da sugestão */
+window.__sfFT = function(colabId, ix){
+  var pl = state.sfPlano; if(!pl) return;
+  var p = pl.pessoas.filter(function(x){return x.c.id===colabId;})[0]; if(!p) return;
+  var d = pl.dias[ix], cid = p.cidade;
+  if(pl.rost && pl.rost[cid] && pl.rost[cid][d]){ showToast('Esse dia já tem lista lançada. Altere no Lançamento da força-tarefa.'); return; }
+  if(p.cells[ix]!=='FT' && p.cells[ix]!=='X') return;
+  if(!pl.ftSug) pl.ftSug = {}; if(!pl.ftSug[cid]) pl.ftSug[cid] = {};
+  var lista = (pl.ftSug[cid][d] || []).slice(), i = lista.indexOf(p.c.nome);
+  if(p.cells[ix]==='FT'){ if(i>-1) lista.splice(i,1); p.cells[ix] = 'X'; if(p.ftSug) delete p.ftSug[d]; }
+  else { if(i<0) lista.push(p.c.nome); lista.sort(function(a,b){ return String(a).localeCompare(String(b)); }); p.cells[ix] = 'FT'; if(!p.ftSug) p.ftSug = {}; p.ftSug[d] = true; }
+  if(lista.length) pl.ftSug[cid][d] = lista; else delete pl.ftSug[cid][d];
+  var cfg = pl.cidades[cid].cfg;
+  if(cfg.regime==='5x2'){
+    var sg = sfSegunda(d), n = 0;
+    pl.dias.forEach(function(dd,k){ if(sfSegunda(dd)===sg && (p.cells[k]==='T'||p.cells[k]==='FT')) n++; });
+    if(n>5) showToast('⚠️ '+p.c.nome+' ficou com '+n+' dias nessa semana — tire uma folga de outro dia (clique em T para virar F).');
+  }
   renderGestaoTab();
 };
 window.__sfAplicar = async function(){
@@ -7448,18 +7484,10 @@ function renderWeekCard(w, numero){
             (sugestao ? '<div class="cde-veiculo-linha">'+sugestao+'</div>' : '')+
             '<div class="cde-veiculo-linha">'+
               '<label style="font-size:12px;font-weight:600;color:var(--ink-soft);">Motorista:</label>'+
-              '<datalist id="dl-mot-'+w.id+'-'+e.id+'-'+cat+'">'+
-              (state.colaboradores||[])
-                .filter(function(c){ return c.status!=='Inativo'; })
-                .sort(function(a,b){
-                  /* motoristas e assistentes da cidade primeiro */
-                  var aC = a.cidade===e.cidade?0:1, bC = b.cidade===e.cidade?0:1;
-                  return aC-bC || a.nome.localeCompare(b.nome,'pt-BR');
-                })
-                .map(function(c){ return '<option value="'+esc(c.nome)+'">'+esc(c.nome)+' — '+esc(c.cidade)+'</option>'; })
-                .join('')+
-              '</datalist>'+
-              '<input type="text" list="dl-mot-'+w.id+'-'+e.id+'-'+cat+'" value="'+esc(cd.motorista||'')+'" placeholder="Nome do motorista" style="flex:1;border:1px solid #93B4F5;border-radius:7px;padding:5px 8px;font-size:12.5px;" onblur="window.__setVeiculoCDE(\''+w.id+'\',\''+e.id+'\',\''+cat+'\',\'motorista\',this.value)">'+
+              '<select class="small-select" id="sel-mot-'+w.id+'-'+e.id+'-'+cat+'" style="min-width:220px;max-width:340px;border-color:#93B4F5;" onchange="window.__setVeiculoCDE(\''+w.id+'\',\''+e.id+'\',\''+cat+'\',\'motorista\',this.value)">'+
+                ckOpcoesMotoristaHtml(e, cat, cd)+
+              '</select>'+
+              ckAvisoMotoristaHtml(e, cat, cd)+
             '</div>'+
             '<div class="cde-veiculo-linha">'+
               '<label style="display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:700;cursor:pointer;">'+
@@ -7517,10 +7545,14 @@ window.__setVeiculoCDE = async function(wId, eId, cat, field, val){
   if(!e.veiculosCDE) e.veiculosCDE = {};
   if(!e.veiculosCDE[cat]) e.veiculosCDE[cat] = {};
   e.veiculosCDE[cat][field] = val;
+  if(field==='motorista'){
+    var nomeM = ckNorm(val), colM = (state.colaboradores||[]).filter(function(c){ return ckNorm(c.nome)===nomeM; })[0];
+    e.veiculosCDE[cat].motoristaId = colM ? colM.id : '';
+  }
   e.atualizadoPor = state.perfil.nome+' ('+state.perfil.papel+')';
   e.atualizadoEm  = nowStr();
   await storageSet('semanas-lista', JSON.stringify(state.semanas), true);
-  if(field !== 'motorista' && field !== 'obsAlimentacao') renderAgendaTab();
+  if(field !== 'obsAlimentacao') renderAgendaTab();
   else showToast('Salvo.');
 };
 
@@ -9166,12 +9198,129 @@ function renderVeiculoDetail(v){
 /* ===================================================================
    CHECK-IN DIÁRIO
 =================================================================== */
+/* ===================== MOTORISTAS: leitura da agenda, folgas e conflitos (check-in automático) ===================== */
+function ckNorm(s){ return String(s||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/\s+/g,' ').trim(); }
+function ckAtivos(){ return (state.colaboradores||[]).filter(function(c){ return (c.status||'Ativo')==='Ativo'; }); }
+function ckMotoristas(){ return ckAtivos().filter(function(c){ return /motorista/i.test(c.funcao||''); }); }
+/* só folgas/ausências LANÇADAS valem (as previstas pela escala automática não entram) */
+function ckAus(colabId, iso){ return sfAusenciaNoDia(colabId, iso, '0000-01-01'); }
+/* reconhece o motorista da agenda: id gravado > nome completo > primeiro nome/prefixo (único) */
+function ckResolveMot(cd){
+  if(!cd) return null;
+  var todos = state.colaboradores||[], x;
+  if(cd.motoristaId){ x = todos.filter(function(c){ return c.id===cd.motoristaId; })[0]; if(x) return {c:x}; }
+  var t = ckNorm(cd.motorista); if(!t) return null;
+  var ex = todos.filter(function(c){ return ckNorm(c.nome)===t; }); if(ex.length===1) return {c:ex[0]};
+  var pools = [ckMotoristas(), ckAtivos()];
+  for(var k=0;k<pools.length;k++){
+    var m = pools[k].filter(function(c){ var n = ckNorm(c.nome); return n===t || n.indexOf(t+' ')===0; });
+    if(m.length===1) return {c:m[0]};
+    if(m.length>1) return {amb:m};
+  }
+  return null;
+}
+function ckDatasCat(e, cat){
+  var v = e && e.datasExatas ? e.datasExatas[cat] : null;
+  return Array.isArray(v) ? v : (v ? [v] : []);
+}
+function ckCobre(c, cidade){ return c.cidade===cidade ? 0 : ((c.cidadesBackup||[]).indexOf(cidade)>-1 ? 1 : 2); }
+function ckOpcoesMotoristaHtml(e, cat, cd){
+  var datas = ckDatasCat(e, cat), res = ckResolveMot(cd), selId = res && res.c ? res.c.id : '';
+  function marca(c){ var d = datas.filter(function(x){ return ckAus(c.id, x); })[0]; return d ? ' ⚠️ ausente em '+dataParaDisplay(d) : ''; }
+  function opt(c){ return '<option value="'+esc(c.nome)+'"'+(c.id===selId?' selected':'')+'>'+esc(c.nome)+' — '+esc(c.cidade||'')+marca(c)+'</option>'; }
+  var mots = ckMotoristas().sort(function(a,b){ return ckCobre(a,e.cidade)-ckCobre(b,e.cidade) || a.nome.localeCompare(b.nome,'pt-BR'); });
+  var idsM = {}; mots.forEach(function(c){ idsM[c.id] = 1; });
+  var outros = ckAtivos().filter(function(c){ return !idsM[c.id]; }).sort(function(a,b){ return a.nome.localeCompare(b.nome,'pt-BR'); });
+  var legado = (cd && cd.motorista && !selId) ? '<option value="'+esc(cd.motorista)+'" selected>⚠️ “'+esc(String(cd.motorista).trim())+'” (não reconhecido — escolha na lista)</option>' : '';
+  return '<option value=""'+(!cd||!cd.motorista?' selected':'')+'>— motorista —</option>'+legado+
+    '<optgroup label="🚗 Motoristas cadastrados (qualquer cidade)">'+mots.map(opt).join('')+'</optgroup>'+
+    (outros.length ? '<optgroup label="Outros colaboradores">'+outros.map(opt).join('')+'</optgroup>' : '');
+}
+function ckAvisoMotoristaHtml(e, cat, cd){
+  var res = ckResolveMot(cd); if(!res || !res.c) return '';
+  var datas = ckDatasCat(e, cat), d = datas.filter(function(x){ return ckAus(res.c.id, x); })[0];
+  if(!d) return '';
+  var a = ckAus(res.c.id, d);
+  return '<span style="font-size:11.5px;font-weight:700;color:var(--red);">⚠️ '+esc(res.c.nome.split(' ')[0])+' está de '+esc(String(a.tipo||'folga').toLowerCase())+' em '+dataParaDisplay(d)+' — escolha outro motorista</span>';
+}
+/* itens C/D/E previstos na agenda para o dia */
+function ckPrevistosDia(iso){
+  var out = [];
+  (state.semanas||[]).forEach(function(w){
+    (w.entradas||[]).forEach(function(e){
+      (e.categorias||[]).forEach(function(cat){
+        if(cat!=='C' && cat!=='D' && cat!=='E') return;
+        if(!e.datasExatas || !datasExatasInclui(e, cat, iso)) return;
+        var cd = (e.veiculosCDE && e.veiculosCDE[cat]) || {};
+        var v = cd.veiculoId ? (state.veiculos||[]).filter(function(x){ return x.id===cd.veiculoId; })[0] : null;
+        out.push({cidade:e.cidade, cat:cat, wId:w.id, eId:e.id, cd:cd, veic:v, res:ckResolveMot(cd)});
+      });
+    });
+  });
+  return out;
+}
+/* análise do dia: alertas por cidade (motorista de folga/ausente, em duas cidades, não reconhecido, sem veículo...) */
+function ckAnalisaDia(iso){
+  var itens = ckPrevistosDia(iso), porCidade = {}, nVerm = 0;
+  var motCid = {}, veiCid = {};
+  itens.forEach(function(it){
+    if(it.res && it.res.c){ (motCid[it.res.c.id] = motCid[it.res.c.id]||{})[it.cidade] = 1; }
+    if(it.veic){ (veiCid[it.veic.id] = veiCid[it.veic.id]||{})[it.cidade] = 1; }
+  });
+  function add(it, t, m, troca){ (porCidade[it.cidade] = porCidade[it.cidade]||[]).push({t:t, m:m, troca:troca||[], wId:it.wId, eId:it.eId, cat:it.cat}); if(t==='vermelho') nVerm++; }
+  function livres(it){
+    var ocupado = {}; itens.forEach(function(o){ if(o.res && o.res.c && o.cidade!==it.cidade) ocupado[o.res.c.id] = 1; });
+    return ckMotoristas().filter(function(c){ return !ckAus(c.id, iso) && !ocupado[c.id] && !(it.res && it.res.c && it.res.c.id===c.id); })
+      .sort(function(a,b){ return ckCobre(a,it.cidade)-ckCobre(b,it.cidade) || a.nome.localeCompare(b.nome,'pt-BR'); }).slice(0,3);
+  }
+  itens.forEach(function(it){
+    var rotulo = 'Cat. '+it.cat+': ';
+    if(!it.cd.veiculoId) add(it,'amarelo',rotulo+'veículo não definido na agenda.');
+    else if(!it.veic) add(it,'amarelo',rotulo+'veículo da agenda não foi encontrado no cadastro.');
+    else {
+      if(it.veic.status==='Indisponível') add(it,'vermelho',rotulo+'veículo '+(it.veic.nome||'')+' está INDISPONÍVEL.');
+      var outras = Object.keys(veiCid[it.veic.id]||{}).filter(function(c){ return c!==it.cidade; });
+      if(outras.length) add(it,'vermelho',rotulo+'veículo '+(it.veic.nome||'')+' também está previsto em '+outras.join(', ')+' no mesmo dia.');
+    }
+    if(!it.cd.motorista){ add(it,'amarelo',rotulo+'motorista não definido na agenda.', livres(it)); return; }
+    if(!it.res){ add(it,'amarelo',rotulo+'motorista “'+String(it.cd.motorista).trim()+'” não foi reconhecido no cadastro — escolha na lista da agenda.', livres(it)); return; }
+    if(it.res.amb){ add(it,'amarelo',rotulo+'“'+String(it.cd.motorista).trim()+'” bate com mais de um colaborador ('+it.res.amb.map(function(c){return c.nome;}).join(', ')+') — escolha na lista da agenda.'); return; }
+    var c = it.res.c, a = ckAus(c.id, iso);
+    if(a) add(it,'vermelho',rotulo+c.nome+' está de '+String(a.tipo||'folga').toLowerCase()+' hoje — motorista precisa ser trocado.', livres(it));
+    var outrasM = Object.keys(motCid[c.id]||{}).filter(function(x){ return x!==it.cidade; });
+    if(outrasM.length) add(it,'vermelho',rotulo+c.nome+' também está escalado em '+outrasM.join(', ')+' no mesmo dia.', livres(it));
+  });
+  return {itens:itens, porCidade:porCidade, nVerm:nVerm};
+}
+function ckAlertasCidadeHtml(ana, cidade, iso){
+  var l = ana.porCidade[cidade]; if(!l || !l.length) return '';
+  return '<div class="ck-alertas" style="margin-top:6px;">'+l.map(function(a){
+    var vm = a.t==='vermelho';
+    return '<div style="font-size:11.5px;font-weight:600;border-radius:6px;padding:4px 8px;margin-top:3px;background:'+(vm?'var(--red-soft)':'var(--amber-soft)')+';color:'+(vm?'var(--red)':'var(--amber-dk)')+';">'+(vm?'🚨 ':'⚠️ ')+esc(a.m)+
+      (a.troca.length ? '<div style="font-weight:400;margin-top:3px;color:var(--ink);">Motoristas livres: '+a.troca.map(function(c){
+        return '<button class="btn btn-ghost" style="font-size:11px;padding:2px 8px;margin:2px 4px 0 0;" onclick="window.__ckTroca(\''+a.wId+'\',\''+a.eId+'\',\''+a.cat+'\',\''+c.id+'\')">Usar '+esc(c.nome.split(' ')[0])+(c.cidade?' ('+esc(c.cidade)+')':'')+'</button>';
+      }).join('')+'</div>' : '')+'</div>';
+  }).join('')+'</div>';
+}
+window.__ckTroca = async function(wId, eId, cat, colabId){
+  var w = (state.semanas||[]).filter(function(x){ return x.id===wId; })[0]; if(!w) return;
+  var e = (w.entradas||[]).filter(function(x){ return x.id===eId; })[0]; if(!e) return;
+  var c = (state.colaboradores||[]).filter(function(x){ return x.id===colabId; })[0]; if(!c) return;
+  if(!e.veiculosCDE) e.veiculosCDE = {}; if(!e.veiculosCDE[cat]) e.veiculosCDE[cat] = {};
+  e.veiculosCDE[cat].motorista = c.nome; e.veiculosCDE[cat].motoristaId = c.id;
+  e.atualizadoPor = state.perfil.nome+' ('+state.perfil.papel+')'; e.atualizadoEm = nowStr();
+  var ok = await storageSet('semanas-lista', JSON.stringify(state.semanas), true);
+  showToast(ok===false ? '⚠️ Não foi possível salvar agora.' : '✅ Motorista trocado para '+c.nome+' na agenda ('+e.cidade+', cat. '+cat+').');
+  setTab(state.activeTab);
+};
+
 function renderCheckinTab(){
   var hoje     = hojeLocal();
   var dataSel  = state.checkinDataSelecionada || hoje;
   var eHoje    = dataSel === hoje;
   var dataDisp = dataParaDisplay(dataSel);
   var exHoje   = examesDiaEstrito(dataSel);
+  var anaCk    = ckAnalisaDia(dataSel);
   var confHoje = state.checkins.filter(function(c){ return c.dataISO===dataSel && c.tipo==='conf'; });
 
   function getConf(cidade){ return confHoje.filter(function(c){ return c.cidade===cidade; })[0]; }
@@ -9197,6 +9346,7 @@ function renderCheckinTab(){
     + (nProb ? '<span class="pill amber">⚠️ '+nProb+' com ocorrência</span>' : '')
     + (nCanc ? '<span class="pill red">❌ '+nCanc+' cancelada(s)</span>' : '')
     + (nPend ? '<span class="pill gray">⏳ '+nPend+' pendente(s)</span>' : '')
+    + (anaCk.nVerm ? '<span class="pill red" id="ck-pill-alerta">🚨 '+anaCk.nVerm+' alerta(s) de motorista/veículo</span>' : '')
     + '</div></div>'
 
     /* barra de navegação de data */
@@ -9261,6 +9411,7 @@ function renderCheckinTab(){
           + '<div class="conf-cats">' + item.cats.map(function(k){ return '<span class="cat-tag">' + esc(catLabel(k)) + '</span>'; }).join('') + '</div>'
           + (item.semanas && item.semanas.length ? '<div style="font-size:10.5px;color:var(--ink-soft);margin-top:2px;">📅 ' + esc(item.semanas.join(' · ')) + '</div>' : '')
           + cdeHtml
+          + ckAlertasCidadeHtml(anaCk, item.cidade, dataSel)
           + (conf && (status==='ocorrencia'||status==='cancelado') ?
               '<div class="conf-detail">'
               + '<input type="text" id="obs-' + esc(item.cidade).replace(/\s/g,'_') + '" value="' + esc(conf.obs||'') + '" placeholder="' + (status==='ocorrencia' ? 'Descreva a ocorrência…' : 'Motivo do cancelamento…') + '" style="width:100%;border:1px solid ' + (status==='ocorrencia'?'var(--amber)':'var(--red)') + ';border-radius:7px;padding:6px 9px;font-size:12.5px;background:#fff;">'
