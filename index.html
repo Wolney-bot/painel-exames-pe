@@ -2055,7 +2055,7 @@ function renderGestaoTab(){
 
     /* ── sub-sub-tabs pessoas ────── */
     var ppView = state.pessoasSubView||'catalogo';
-    var PP_TABS=[{id:'catalogo',l:'👥 Colaboradores'},{id:'ausencias',l:'🌴 Ausências'},{id:'folgas',l:'📋 Escala de Folgas'},{id:'sugfolgas',l:'🗓️ Sugerir folgas (máx. 6 dias)'},{id:'ocorrencias',l:'📝 Ocorrências'},{id:'habilidades',l:'⚙️ Habilidades'}];
+    var PP_TABS=[{id:'catalogo',l:'👥 Colaboradores'},{id:'ausencias',l:'🌴 Ausências'},{id:'folgas',l:'📋 Escala de Folgas'},{id:'sugfolgas',l:'🗓️ Sugerir folgas — 5x2 (EC 141) 🆕'},{id:'ocorrencias',l:'📝 Ocorrências'},{id:'habilidades',l:'⚙️ Habilidades'}];
     html+='<div style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:14px;">';
     PP_TABS.forEach(function(t){
       var a=ppView===t.id;
@@ -5892,6 +5892,12 @@ function renderSugFolgasHtml(){
   if(!cidades.length){
     return h + '<div style="background:#FFF3CD;border:1px solid #FFD700;border-radius:10px;padding:14px;font-size:13px;color:#856404;">Cadastre colaboradores ativos (com cidade-base) na sub-aba <b>👥 Colaboradores</b> para gerar a escala.</div>';
   }
+  h += '<div class="card" id="sf-novo" style="margin-bottom:14px;background:#EEF6FF;border:1.5px solid #93B4F5;"><div class="section-title" style="margin-bottom:4px;">🆕 Novidades — escala 5x2 (Emenda Constitucional 141/2026)</div>'+
+    '<div style="font-size:12.5px;line-height:1.55;color:var(--ink);">'+
+    '<b>1.</b> Abaixo está o <b>Controle de descanso semanal</b> (quem já está perto de 5 dias na semana).<br>'+
+    '<b>2.</b> Em <b>“⚙️ 1) Como cada cidade funciona”</b> (clique para abrir) há colunas novas: <b>Regime de descanso</b>, <b>Fim de semana (pessoas/dia)</b> e a <b>Vigência do 5x2</b>; <b>Arcoverde</b> agora aceita “Seg–qui + sábado”.<br>'+
+    '<b>3.</b> Ao clicar em <b>“✨ 2) Gerar sugestão”</b>, a tabela mostra a coluna <b>Sem.</b> (máx. de dias na semana), as células <b>FT</b> amarelas (força-tarefa sugerida para Recife) e o botão <b>Aplicar</b> também grava as listas da força-tarefa.<br>'+
+    '<b>4.</b> Na <b>Visão Geral</b> aparece um alerta 📅 quando alguém precisa folgar para fechar 2 folgas na semana.</div></div>';
   h += renderControle7Html() + renderControleSemanaHtml();
   /* 1. funcionamento das cidades */
   h += '<details id="sf-cfg" style="background:#f8f8f8;border:1px solid var(--line);border-radius:10px;margin-bottom:12px;"'+(cidades.some(function(c){return !sfCfgCidade(c,cidadesAtivas[c]).configurada;})?' open':'')+'>'+
