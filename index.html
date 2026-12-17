@@ -253,6 +253,7 @@
   .sf-A{background:#E4D9F7;color:#5B3FA0;}
   .sf-X{background:#f0f0f0;color:#aaa;}
   .sf-FT{background:#FFD9C2;color:#9A3F10;}
+  .sf-man{box-shadow:inset 0 0 0 2px #3B6FE0;}
   .sf-FTs{background:#FFEFA8;outline:1px dashed #9A3F10;outline-offset:-2px;}
   .sf-fds{box-shadow:inset 0 -2px 0 #e6c27a;}
   .sf-semana{border-left:2px solid #9aa4b2 !important;}
@@ -5618,7 +5619,7 @@ function sfFdsAlvo(cidade, nPessoas){
 }
 /* Propõe a lista da força-tarefa dos sábados/domingos SEM lista lançada (a partir de hoje), em rodízio:
    iguala os dias de fim de semana trabalhados no mês, evita sábado+domingo da mesma pessoa e garante pelo menos 1 domingo de folga por mês. */
-function sfPropoeFT(cidade, pessoas, dias, hojeIso, alvo, rost){
+function sfPropoeFT(cidade, pessoas, dias, hojeIso, alvo, rost, fix){
   var sug = {}, avisos = [], wk = {}, sun = {}, ultimo = {}, seq = 0;
   var nomesDia = {};                      /* data -> nomes já na lista (lançada ou proposta) */
   var meses = {}; dias.forEach(function(d){ meses[d.slice(0,7)] = 1; });
@@ -5651,11 +5652,19 @@ function sfPropoeFT(cidade, pessoas, dias, hojeIso, alvo, rost){
     nomesDia[d] = sug[d]; feito[d] = true;
   }
   var livre = function(d){ return d>=hojeIso && !(rost[cidade] && rost[cidade][d]); };
+  function fixa(d, dw){
+    var m = d.slice(0,7), nomes = (fix[d]||[]).filter(function(n){ return pessoas.some(function(p){ return p.nome===n; }); });
+    seq++;
+    nomes.forEach(function(n){ var k = n+'|'+m; wk[k] = (wk[k]||0)+1; if(dw===0) sun[k] = (sun[k]||0)+1; ultimo[n] = seq; });
+    sug[d] = nomes.slice().sort(function(a,b){ return String(a).localeCompare(String(b)); });
+    nomesDia[d] = sug[d]; feito[d] = true;
+  }
   dias.forEach(function(d){
     var dw = sfDow(d); if(dw!==0 && dw!==6) return;
     if(feito[d] || !livre(d)) return;
+    if(fix && fix[d]!==undefined){ fixa(d, dw); return; }
     var dom = isoAddDias(d,1);
-    if(dw===6 && dias.indexOf(dom)>-1 && livre(dom)){
+    if(dw===6 && dias.indexOf(dom)>-1 && livre(dom) && !(fix && fix[dom]!==undefined)){
       /* fim de semana inteiro: escolhe o domingo primeiro e o sábado entre quem não pegou o domingo (rodízio sábado/domingo) */
       escolhe(dom, 0, null);
       escolhe(d, 6, sug[dom]);
@@ -5686,7 +5695,7 @@ function sfPassoSemanal(infos, ctx){
       var trab = sem[sg].filter(function(ix){ return inf.cells[ix]==='T'||inf.cells[ix]==='FT'; }).length + antes, falta = trab - 5;
       while(falta>0){
         var melhor = -1, mv = 1e9;
-        idx.forEach(function(ix){ if(inf.cells[ix]!=='T') return; var v = sfCustoFolga(inf, ix, ctx); if(v<mv){ mv = v; melhor = ix; } });
+        idx.forEach(function(ix){ if(inf.cells[ix]!=='T' || (inf.lock && inf.lock[ix])) return; var v = sfCustoFolga(inf, ix, ctx); if(v<mv){ mv = v; melhor = ix; } });
         if(melhor<0){ (inf.semanaRuim = inf.semanaRuim||[]).push(sg); break; }
         inf.cells[melhor] = 'F'; ctx.carga[melhor]++; falta--;
       }
@@ -5701,21 +5710,22 @@ function sfMaxSemana(cells, dias, antesPrimeira, regra){
   return mx;
 }
 
-function sfGerarPlano(ini, semanas, cidadeFiltro){
+function sfGerarPlano(ini, semanas, cidadeFiltro, man){
+  man = man || {cells:{}, ftFix:{}};
   var n = semanas*7, dias = [], i;
   for(i=0;i<n;i++) dias.push(isoAddDias(ini,i));
   var ft = sfFtMapa(ini, n), rost = sfFtRoster(ini, n);
   var hojeIso = hojeLocal(), regra = sfIniRegra(), exCache = {};
   var ativos = (state.colaboradores||[]).filter(function(c){ return (c.status||'Ativo')==='Ativo' && c.cidade && (!cidadeFiltro || c.cidade===cidadeFiltro); });
   var porCidade = {}; ativos.forEach(function(c){ (porCidade[c.cidade] = porCidade[c.cidade]||[]).push(c); });
-  var plano = {ini:ini, semanas:semanas, dias:dias, cidades:{}, pessoas:[], avisos:[], ftSug:{}, regra:regra, rost:rost};
+  var plano = {ini:ini, semanas:semanas, dias:dias, cidades:{}, pessoas:[], avisos:[], ftSug:{}, regra:regra, rost:rost, man:man};
   Object.keys(porCidade).sort().forEach(function(cidade){
     var pessoas = porCidade[cidade].slice().sort(function(a,b){ return String(a.nome).localeCompare(String(b.nome)); });
     var cfg = sfCfgCidade(cidade, pessoas.length);
     var abre = dias.map(function(d){ return sfAbre(cfg.modo, d, cidade); });
     var exame = sfPesoExames(cidade, dias, hojeIso, exCache);   /* peso do dia: exame na Agenda = evitar; sem agenda usa o perfil das últimas semanas */
     var prop = {sug:{}, avisos:[]};
-    if(cfg.modo==='todos' && cfg.fdsAuto){ var alvoFds = sfFdsAlvo(cidade, pessoas.length); if(alvoFds>0) prop = sfPropoeFT(cidade, pessoas, dias, hojeIso, alvoFds, rost); }
+    if(cfg.modo==='todos' && cfg.fdsAuto){ var alvoFds = sfFdsAlvo(cidade, pessoas.length); if(alvoFds>0) prop = sfPropoeFT(cidade, pessoas, dias, hojeIso, alvoFds, rost, (man.ftFix||{})[cidade]); }
     plano.ftSug[cidade] = prop.sug; prop.avisos.forEach(function(a){ plano.avisos.push(a); });
     var carga = dias.map(function(){ return 0; });      /* quantos já estão fora naquele dia */
     var infos = pessoas.map(function(c){
@@ -5735,8 +5745,15 @@ function sfGerarPlano(ini, semanas, cidadeFiltro){
         }
         if(desconhecido) s0 = 0;
       }
-      base.forEach(function(b,ix){ if((b==='X'||b==='Fe'||b==='A') && abre[ix]) carga[ix]++; });
-      return {c:c, ftc:ftc, ftSug:ftSug, base:base, cells:base.slice(), s0:s0, desconhecido:desconhecido, manual:!(manual===undefined||manual===''||manual===null), forcada:false};
+      /* alterações feitas pelo usuário na tabela: ficam travadas e o resto se ajusta em volta */
+      var lock = {};
+      dias.forEach(function(d,ix){
+        var mv = (man.cells||{})[c.id+'|'+d];
+        if(!mv || d<hojeIso || base[ix]!=='T' && !(base[ix]==='F')) return;
+        if(mv==='F'){ base[ix] = 'F'; lock[ix] = true; } else if(mv==='T'){ lock[ix] = true; }
+      });
+      base.forEach(function(b,ix){ if((b==='X'||b==='Fe'||b==='A'||b==='F') && abre[ix]) carga[ix]++; });
+      return {c:c, lock:lock, ftc:ftc, ftSug:ftSug, base:base, cells:base.slice(), s0:s0, desconhecido:desconhecido, manual:!(manual===undefined||manual===''||manual===null), forcada:false};
     });
     /* mínimo automático: equipe realmente disponível no período (quem está de férias o tempo todo não conta) */
     if(!cfg.minPersonalizado){
@@ -5762,8 +5779,8 @@ function sfGerarPlano(ini, semanas, cidadeFiltro){
         if(L<0){ cand = [0]; inf.forcada = true; }                    /* já estourou antes do início */
         else if(livre){ for(q=Math.min(L,5); q>=Math.max(0,t); q--) cand.push(q); }
         else { cand = [L, L-1]; }
-        cand = cand.filter(function(x){ return x>=0 && x>=t && x<n && cells[x]==='T'; });
-        if(!cand.length){ for(q=L; q>=Math.max(0,t); q--){ if(cells[q]==='T') cand.push(q); } }   /* alarga para trás */
+        cand = cand.filter(function(x){ return x>=0 && x>=t && x<n && cells[x]==='T' && !(inf.lock && inf.lock[x]); });
+        if(!cand.length){ for(q=L; q>=Math.max(0,t); q--){ if(cells[q]==='T' && !(inf.lock && inf.lock[q])) cand.push(q); } }   /* alarga para trás */
         if(!cand.length){ inf.semSaida = true; break; }                /* só força tarefa no caminho */
         var melhor = cand[0], mv = carga[cand[0]] + exame[cand[0]];
         cand.forEach(function(x){ var v = carga[x] + exame[x]; if(v < mv){ mv = v; melhor = x; } });   /* menor carga; empate = o mais tarde */
@@ -5941,13 +5958,14 @@ function renderSugFolgasHtml(){
   /* 3. prévia */
   var estouros = pl.pessoas.filter(function(p){ return sfSeqMax(p.cells, p.s0) > 6; });
   var exc5 = pl.pessoas.filter(function(p){ var cf = pl.cidades[p.cidade].cfg; return cf.regime==='5x2' && sfMaxSemana(p.cells, pl.dias, p.antes0, pl.regra) > 5; });
+  var nMan = Object.keys(state.sfManual||{}).length; Object.keys(state.sfFtFix||{}).forEach(function(c){ nMan += Object.keys(state.sfFtFix[c]||{}).length; });
   var nFT = 0, nPrev = 0, idsPl = {}; pl.pessoas.forEach(function(p){ idsPl[p.c.id] = 1; });
   Object.keys(pl.ftSug||{}).forEach(function(cid){ Object.keys(pl.ftSug[cid]).forEach(function(d){ if((pl.ftSug[cid][d]||[]).length) nFT++; }); });
   (state.ausencias||[]).forEach(function(a){ if(a.origem==='escala-auto' && idsPl[a.colaboradorId] && a.inicio>=hojeIso && a.inicio>=pl.dias[0] && a.inicio<=pl.dias[pl.dias.length-1]) nPrev++; });
   var nFolgas = pl.pessoas.reduce(function(sm,p){ return sm + p.cells.filter(function(c){return c==='F';}).length; },0);
   h += '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px;">'+
     ((estouros.length||exc5.length) ? '<span class="pill red" id="sf-status">⚠️ '+(estouros.length?estouros.length+' acima de 6 dias seguidos':'')+(estouros.length&&exc5.length?' · ':'')+(exc5.length?exc5.length+' acima de 5 dias na semana':'')+'</span>' : '<span class="pill green" id="sf-status">✅ Ninguém passa de 6 dias seguidos nem de 5 por semana</span>')+
-    '<span class="pill gray">'+nFolgas+' folga(s) a lançar</span>'+(nFT?'<span class="pill teal" id="sf-nft">'+nFT+' dia(s) de lista da força-tarefa a gravar</span>':'')+(nPrev?'<span class="pill amber" id="sf-nprev" title="Folgas previstas por uma escala automática anterior, ainda não confirmadas, serão substituídas">substitui '+nPrev+' folga(s) prevista(s) antiga(s)</span>':'')+'<span style="flex:1"></span>'+
+    '<span class="pill gray">'+nFolgas+' folga(s) a lançar</span>'+(nMan?'<span class="pill teal" id="sf-nman" title="Suas alterações ficam travadas e o resto da escala se ajusta sozinho em volta delas">✋ '+nMan+' alteração(ões) sua(s) mantida(s)</span><button class="btn btn-ghost" id="sf-limpa" style="font-size:11.5px;padding:3px 10px;" onclick="window.__sfLimpaManual()">↩️ Desfazer minhas alterações</button>':'')+(nFT?'<span class="pill teal" id="sf-nft">'+nFT+' dia(s) de lista da força-tarefa a gravar</span>':'')+(nPrev?'<span class="pill amber" id="sf-nprev" title="Folgas previstas por uma escala automática anterior, ainda não confirmadas, serão substituídas">substitui '+nPrev+' folga(s) prevista(s) antiga(s)</span>':'')+'<span style="flex:1"></span>'+
     '<button class="btn btn-ghost" onclick="window.__sfCSV()">⬇️ Exportar Excel (XLSX)</button>'+
     '<button class="btn btn-primary" id="sf-aplicar" onclick="window.__sfAplicar()"'+((nFolgas||nFT)?'':' disabled')+'>✅ 3) Aplicar '+nFolgas+' folga(s)'+(nFT?' + '+nFT+' lista(s) FT':'')+'</button></div>';
   if(pl.avisos.length){
@@ -5956,7 +5974,7 @@ function renderSugFolgasHtml(){
     }).join('')+'</div>';
   }
   var legenda = '<div style="font-size:11px;color:var(--ink-soft);margin:4px 0 10px;">'+
-    '<span class="sf-c sf-T">T</span> trabalha · <span class="sf-c sf-F">F</span> folga sugerida (clique para tirar/colocar) · <span class="sf-c sf-Fe">F</span> folga já lançada · <span class="sf-c sf-A">A</span> férias/atestado/licença · <span class="sf-c sf-X">·</span> cidade fechada · <span class="sf-c sf-FT">FT</span> força tarefa · <span class="sf-c sf-FT sf-FTs">FT</span> força tarefa <b>sugerida</b> (rodízio, ainda não gravada) · <b>em Recife, clique em FT ou · no sábado/domingo para tirar/colocar alguém na força-tarefa</b> (só em dias sem lista lançada)</div>';
+    '<span class="sf-c sf-T">T</span> trabalha · <span class="sf-c sf-F">F</span> folga sugerida (clique para tirar/colocar) · <span class="sf-c sf-Fe">F</span> folga já lançada · <span class="sf-c sf-A">A</span> férias/atestado/licença · <span class="sf-c sf-X">·</span> cidade fechada · <span class="sf-c sf-FT">FT</span> força tarefa · <span class="sf-c sf-FT sf-FTs">FT</span> força tarefa <b>sugerida</b> (rodízio, ainda não gravada) · <b>em Recife, clique em FT ou · no sábado/domingo para tirar/colocar alguém na força-tarefa</b> (só em dias sem lista lançada) · <span class="sf-c sf-T sf-man">T</span> <b>borda azul = alteração sua</b>: o resto da escala se recalcula sozinho em volta dela (clique de novo para voltar ao automático)</div>';
   h += legenda;
   var porCid = {}; pl.pessoas.forEach(function(p){ (porCid[p.cidade] = porCid[p.cidade]||[]).push(p); });
   Object.keys(porCid).sort().forEach(function(cid){
@@ -5974,13 +5992,14 @@ function renderSugFolgasHtml(){
             var lb = c==='T'?'T':c==='F'||c==='Fe'?'F':c==='A'?'A':c==='X'?'·':c==='FT'?'FT':c;
             var dIx = pl.dias[ix], cfgP = pl.cidades[p.cidade].cfg;
             var ftEdit = (cfgP.modo==='todos' && (dw===0||dw===6) && (c==='FT'||c==='X') && dIx>=hojeIso && !(pl.rost && pl.rost[p.cidade] && pl.rost[p.cidade][dIx]));
-            var edit = (c==='T'||c==='F') ? ' onclick="window.__sfToggle(\''+esc(p.c.id)+'\','+ix+')" style="cursor:pointer;"'
+            var edit = ((c==='T'||c==='F') && dIx>=hojeIso) ? ' onclick="window.__sfToggle(\''+esc(p.c.id)+'\','+ix+')" style="cursor:pointer;"'
                      : ftEdit ? ' onclick="window.__sfFT(\''+esc(p.c.id)+'\','+ix+')" style="cursor:pointer;" title="'+(c==='FT'?'Clique para tirar da força-tarefa':'Clique para colocar na força-tarefa')+'"' : '';
-            return '<td class="sf-c sf-'+c+((c==='FT' && p.ftSug && p.ftSug[pl.dias[ix]])?' sf-FTs':'')+((dw===0||dw===6)?' sf-fds':'')+(dw===1?' sf-semana':'')+'" id="sf-cell-'+esc(p.c.id)+'-'+ix+'"'+edit+'>'+lb+'</td>';
+            var manCel = (p.lock && p.lock[ix]) || (pl.man && pl.man.ftFix && pl.man.ftFix[p.cidade] && pl.man.ftFix[p.cidade][pl.dias[ix]]!==undefined && (c==='FT'||c==='X'));
+            return '<td class="sf-c sf-'+c+(manCel?' sf-man':'')+((c==='FT' && p.ftSug && p.ftSug[pl.dias[ix]])?' sf-FTs':'')+((dw===0||dw===6)?' sf-fds':'')+(dw===1?' sf-semana':'')+'" id="sf-cell-'+esc(p.c.id)+'-'+ix+'"'+edit+'>'+lb+'</td>';
           }).join('')+
           '<td class="sf-max'+(mx>6?' sf-bad':'')+'" id="sf-max-'+esc(p.c.id)+'">'+mx+'</td><td class="sf-max'+((r5&&msem>5)?' sf-bad':'')+'" id="sf-sem-'+esc(p.c.id)+'">'+msem+'</td><td>'+p.cells.filter(function(c){return c==='F';}).length+'</td></tr>';
       }).join('')+
-      '<tr class="sf-cob"><td class="sf-nome">Em serviço</td><td></td>'+cob.map(function(n){ if(n===null) return '<td class="sf-c sf-X">·</td>'; return '<td class="sf-c'+(n<cfg.minCover?' sf-bad':'')+'">'+n+'</td>'; }).join('')+'<td></td><td></td><td></td></tr>'+
+      '<tr class="sf-cob"><td class="sf-nome">Em serviço</td><td></td>'+cob.map(function(n,cix){ if(n===null) return '<td class="sf-c sf-X">·</td>'; var dwc = sfDow(pl.dias[cix]), minDia = (cfg.modo==='todos' && (dwc===0||dwc===6)) ? (cfg.fdsCover||0) : cfg.minCover; return '<td class="sf-c'+(n<minDia?' sf-bad':'')+'">'+n+'</td>'; }).join('')+'<td></td><td></td><td></td></tr>'+
       '</tbody></table></div></div>';
   });
   return h;
@@ -6014,21 +6033,35 @@ window.__sfPeriodo = function(){
 window.__sfS0 = function(id, val){
   if(!state.sfS0) state.sfS0 = {};
   if(val===''||val===null) delete state.sfS0[id]; else state.sfS0[id] = Math.max(0, parseInt(val,10)||0);
-  if(state.sfPlano){ window.__sfGerar(); }
+  if(state.sfPlano){ sfRegerar(); }
 };
 window.__sfGerar = function(){
   var i = document.getElementById('sf-ini'), w = document.getElementById('sf-sem'), c = document.getElementById('sf-cid');
   if(i && i.value) state.sfIni = i.value;
   if(w) state.sfSem = parseInt(w.value,10)||4;
   if(c) state.sfCid = c.value;
-  state.sfPlano = sfGerarPlano(state.sfIni, state.sfSem, state.sfCid||'');
+  state.sfManual = {}; state.sfFtFix = {};          /* gerar de novo = recomeça sem alterações manuais */
+  state.sfPlano = sfGerarPlano(state.sfIni, state.sfSem, state.sfCid||'', {cells:{}, ftFix:{}});
   renderGestaoTab();
 };
+/* recalcula o plano mantendo as alterações do usuário (o resto da escala se ajusta sozinho em volta delas) */
+function sfRegerar(){
+  var pl = state.sfPlano; if(!pl) return;
+  state.sfPlano = sfGerarPlano(pl.ini, pl.semanas, state.sfCid||'', {cells:state.sfManual||{}, ftFix:state.sfFtFix||{}});
+  renderGestaoTab();
+}
+window.__sfLimpaManual = function(){ state.sfManual = {}; state.sfFtFix = {}; sfRegerar(); showToast('Alterações manuais desfeitas — escala recalculada.'); };
 window.__sfToggle = function(colabId, ix){
   var pl = state.sfPlano; if(!pl) return;
   var p = pl.pessoas.filter(function(x){return x.c.id===colabId;})[0]; if(!p) return;
-  if(p.cells[ix]==='T') p.cells[ix] = 'F'; else if(p.cells[ix]==='F') p.cells[ix] = 'T'; else return;
-  renderGestaoTab();
+  var d = pl.dias[ix], k = colabId+'|'+d;
+  if(d<hojeLocal()) return;
+  if(!state.sfManual) state.sfManual = {};
+  if(state.sfManual[k]) delete state.sfManual[k];                    /* clicar de novo numa alteração sua volta ao automático */
+  else if(p.cells[ix]==='T') state.sfManual[k] = 'F';
+  else if(p.cells[ix]==='F') state.sfManual[k] = 'T';
+  else return;
+  sfRegerar();
 };
 /* alterar quem está na força-tarefa (fim de semana, cidades que abrem todos os dias) dentro da sugestão */
 window.__sfFT = function(colabId, ix){
@@ -6039,16 +6072,11 @@ window.__sfFT = function(colabId, ix){
   if(p.cells[ix]!=='FT' && p.cells[ix]!=='X') return;
   if(!pl.ftSug) pl.ftSug = {}; if(!pl.ftSug[cid]) pl.ftSug[cid] = {};
   var lista = (pl.ftSug[cid][d] || []).slice(), i = lista.indexOf(p.c.nome);
-  if(p.cells[ix]==='FT'){ if(i>-1) lista.splice(i,1); p.cells[ix] = 'X'; if(p.ftSug) delete p.ftSug[d]; }
-  else { if(i<0) lista.push(p.c.nome); lista.sort(function(a,b){ return String(a).localeCompare(String(b)); }); p.cells[ix] = 'FT'; if(!p.ftSug) p.ftSug = {}; p.ftSug[d] = true; }
-  if(lista.length) pl.ftSug[cid][d] = lista; else delete pl.ftSug[cid][d];
-  var cfg = pl.cidades[cid].cfg;
-  if(cfg.regime==='5x2'){
-    var sg = sfSegunda(d), n = 0;
-    pl.dias.forEach(function(dd,k){ if(sfSegunda(dd)===sg && (p.cells[k]==='T'||p.cells[k]==='FT')) n++; });
-    if(n>5) showToast('⚠️ '+p.c.nome+' ficou com '+n+' dias nessa semana — tire uma folga de outro dia (clique em T para virar F).');
-  }
-  renderGestaoTab();
+  if(p.cells[ix]==='FT'){ if(i>-1) lista.splice(i,1); }
+  else { if(i<0) lista.push(p.c.nome); }
+  if(!state.sfFtFix) state.sfFtFix = {}; if(!state.sfFtFix[cid]) state.sfFtFix[cid] = {};
+  state.sfFtFix[cid][d] = lista.sort(function(a,b){ return String(a).localeCompare(String(b)); });   /* lista do dia fixada; as folgas da semana se ajustam */
+  sfRegerar();
 };
 window.__sfAplicar = async function(){
   var pl = state.sfPlano; if(!pl) return;
