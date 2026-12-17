@@ -5710,6 +5710,15 @@ function sfMaxSemana(cells, dias, antesPrimeira, regra){
   return mx;
 }
 
+/* assinatura dos dados que alimentam a escala sugerida: se mudar (folga lançada, lista da FT, agenda, equipe, configuração), a sugestão se refaz sozinha */
+function sfAssin(){
+  var str = '';
+  try{
+    str = JSON.stringify([state.ausencias, state.gestaoEscala, (state.colaboradores||[]).map(function(c){ return [c.id,c.nome,c.cidade,c.status,c.funcao]; }), state.metaConfig, state.semanas, state.sfS0||{}]);
+  }catch(e){ return ''; }
+  var h = 5381, i; for(i=0;i<str.length;i++){ h = ((h<<5)+h + str.charCodeAt(i)) | 0; }
+  return str.length+':'+h;
+}
 function sfGerarPlano(ini, semanas, cidadeFiltro, man){
   man = man || {cells:{}, ftFix:{}};
   var n = semanas*7, dias = [], i;
@@ -5718,7 +5727,7 @@ function sfGerarPlano(ini, semanas, cidadeFiltro, man){
   var hojeIso = hojeLocal(), regra = sfIniRegra(), exCache = {};
   var ativos = (state.colaboradores||[]).filter(function(c){ return (c.status||'Ativo')==='Ativo' && c.cidade && (!cidadeFiltro || c.cidade===cidadeFiltro); });
   var porCidade = {}; ativos.forEach(function(c){ (porCidade[c.cidade] = porCidade[c.cidade]||[]).push(c); });
-  var plano = {ini:ini, semanas:semanas, dias:dias, cidades:{}, pessoas:[], avisos:[], ftSug:{}, regra:regra, rost:rost, man:man};
+  var plano = {ini:ini, semanas:semanas, dias:dias, cidades:{}, pessoas:[], avisos:[], ftSug:{}, regra:regra, rost:rost, man:man, sig:sfAssin()};
   Object.keys(porCidade).sort().forEach(function(cidade){
     var pessoas = porCidade[cidade].slice().sort(function(a,b){ return String(a.nome).localeCompare(String(b.nome)); });
     var cfg = sfCfgCidade(cidade, pessoas.length);
@@ -5912,6 +5921,11 @@ function renderDimensionamentoHtml(cidades, cont){
 
 function renderSugFolgasHtml(){
   var hojeIso = hojeLocal();
+  /* houve folga/ausência/lista lançada desde que a sugestão foi gerada? refaz sozinha, mantendo as alterações manuais */
+  var sfAtualizou = false;
+  if(state.sfPlano && state.sfPlano.sig && state.sfPlano.sig !== sfAssin()){
+    try{ state.sfPlano = sfGerarPlano(state.sfPlano.ini, state.sfPlano.semanas, state.sfCid||'', {cells:state.sfManual||{}, ftFix:state.sfFtFix||{}}); sfAtualizou = true; }catch(eAt){ /* mantém a anterior */ }
+  }
   if(!state.sfIni) state.sfIni = hojeIso;
   if(!state.sfSem) state.sfSem = 4;
   var ativos = (state.colaboradores||[]).filter(function(c){ return (c.status||'Ativo')==='Ativo' && c.cidade; });
@@ -5965,7 +5979,7 @@ function renderSugFolgasHtml(){
   var nFolgas = pl.pessoas.reduce(function(sm,p){ return sm + p.cells.filter(function(c){return c==='F';}).length; },0);
   h += '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px;">'+
     ((estouros.length||exc5.length) ? '<span class="pill red" id="sf-status">⚠️ '+(estouros.length?estouros.length+' acima de 6 dias seguidos':'')+(estouros.length&&exc5.length?' · ':'')+(exc5.length?exc5.length+' acima de 5 dias na semana':'')+'</span>' : '<span class="pill green" id="sf-status">✅ Ninguém passa de 6 dias seguidos nem de 5 por semana</span>')+
-    '<span class="pill gray">'+nFolgas+' folga(s) a lançar</span>'+(nMan?'<span class="pill teal" id="sf-nman" title="Suas alterações ficam travadas e o resto da escala se ajusta sozinho em volta delas">✋ '+nMan+' alteração(ões) sua(s) mantida(s)</span><button class="btn btn-ghost" id="sf-limpa" style="font-size:11.5px;padding:3px 10px;" onclick="window.__sfLimpaManual()">↩️ Desfazer minhas alterações</button>':'')+(nFT?'<span class="pill teal" id="sf-nft">'+nFT+' dia(s) de lista da força-tarefa a gravar</span>':'')+(nPrev?'<span class="pill amber" id="sf-nprev" title="Folgas previstas por uma escala automática anterior, ainda não confirmadas, serão substituídas">substitui '+nPrev+' folga(s) prevista(s) antiga(s)</span>':'')+'<span style="flex:1"></span>'+
+    '<span class="pill gray">'+nFolgas+' folga(s) a lançar</span>'+(sfAtualizou?'<span class="pill green" id="sf-auto">🔄 atualizada com as folgas/listas lançadas</span>':'')+(nMan?'<span class="pill teal" id="sf-nman" title="Suas alterações ficam travadas e o resto da escala se ajusta sozinho em volta delas">✋ '+nMan+' alteração(ões) sua(s) mantida(s)</span><button class="btn btn-ghost" id="sf-limpa" style="font-size:11.5px;padding:3px 10px;" onclick="window.__sfLimpaManual()">↩️ Desfazer minhas alterações</button>':'')+(nFT?'<span class="pill teal" id="sf-nft">'+nFT+' dia(s) de lista da força-tarefa a gravar</span>':'')+(nPrev?'<span class="pill amber" id="sf-nprev" title="Folgas previstas por uma escala automática anterior, ainda não confirmadas, serão substituídas">substitui '+nPrev+' folga(s) prevista(s) antiga(s)</span>':'')+'<span style="flex:1"></span>'+
     '<button class="btn btn-ghost" onclick="window.__sfCSV()">⬇️ Exportar Excel (XLSX)</button>'+
     '<button class="btn btn-primary" id="sf-aplicar" onclick="window.__sfAplicar()"'+((nFolgas||nFT)?'':' disabled')+'>✅ 3) Aplicar '+nFolgas+' folga(s)'+(nFT?' + '+nFT+' lista(s) FT':'')+'</button></div>';
   if(pl.avisos.length){
