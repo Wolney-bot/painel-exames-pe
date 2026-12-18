@@ -256,6 +256,8 @@
   .sf-man{box-shadow:inset 0 0 0 2px #3B6FE0;}
   .sf-FTs{background:#FFEFA8;outline:1px dashed #9A3F10;outline-offset:-2px;}
   .sf-fds{box-shadow:inset 0 -2px 0 #e6c27a;}
+  .sf-table th.sf-fer{background:#ffe3ec;color:#b3234d;}
+  .sf-c.sf-ferc{background:#fdf0f4;}
   .sf-semana{border-left:2px solid #9aa4b2 !important;}
   .sf-max{text-align:center;font-weight:700;min-width:34px;}
   .sf-bad{background:var(--red-soft) !important;color:var(--red) !important;font-weight:700;}
@@ -5425,12 +5427,65 @@ var SF_REST_TIPOS = ['Férias','Folga','Folga compensatória','Feriado','Atestad
 var SF_MODOS = [{id:'seg-sex',lb:'Segunda a sexta'},{id:'seg-sab',lb:'Segunda a sábado'},{id:'seg-qui-sab',lb:'Seg–qui + sábado (sexta fechada)'},{id:'todos',lb:'Todos os dias (sáb/dom só com lista da força-tarefa)'}];
 function sfDow(iso){ return new Date(iso+'T12:00:00').getDay(); }
 /* ===== EC 141/2026 — escala 5x2 =====
-   Regras: semana = segunda a domingo (igual à Agenda de exames); no regime 5x2 ninguém trabalha mais de 5 dias por semana
+   Regras: semana de descanso = domingo a sábado (a Agenda de exames segue segunda a domingo); no regime 5x2 ninguém trabalha mais de 5 dias por semana
    (2 folgas) e nunca mais de 6 dias seguidos. Regime "comp" (1 folga/semana + compensação mensal) só com acordo/convenção coletiva. */
 var SF_REGIMES = [{id:'5x2',lb:'5x2 — 2 folgas por semana'},{id:'comp',lb:'1 folga/sem + compensação mensal (exige acordo/convenção coletiva)'}];
 var SF_EC141_INICIO = '2026-12-16';
 function sfIniRegra(){ var v = ((state.metaConfig||{}).ec141Inicio)||''; return /^\d{4}-\d\d-\d\d$/.test(v) ? v : SF_EC141_INICIO; }
-function sfSegunda(iso){ return isoAddDias(iso, -((sfDow(iso)+6)%7)); }
+function sfSegunda(iso){ return isoAddDias(iso, -((sfDow(iso)+6)%7)); }   /* semana da Agenda: segunda a domingo */
+/* semana da ESCALA/descanso: domingo a sábado */
+function sfInicioSemana(iso){ return isoAddDias(iso, -sfDow(iso)); }
+/* ===== FERIADOS (editáveis) =====
+   Lista base: feriados nacionais (fixos + Sexta-feira Santa) e pontos facultativos (desligados por padrão).
+   Ajustes do usuário ficam em metaConfig.feriados[data] = {ativo, funciona} e feriados extras (estaduais/municipais) em metaConfig.feriadosExtra.
+   Feriado ativo e "cidade fecha" => ninguém trabalha na cidade (célula ·), a não ser que haja exame na Agenda ou força-tarefa lançada. */
+var SF_FER_CACHE = {};
+function sfPad2(n){ return (n<10?'0':'')+n; }
+function sfPascoa(ano){
+  var a=ano%19, b=Math.floor(ano/100), c=ano%100, d=Math.floor(b/4), e=b%4, f=Math.floor((b+8)/25), g=Math.floor((b-f+1)/3),
+      h=(19*a+b-d-g+15)%30, i=Math.floor(c/4), k=c%4, l=(32+2*e+2*i-h-k)%7, m=Math.floor((a+11*h+22*l)/451),
+      mes=Math.floor((h+l-7*m+114)/31), dia=((h+l-7*m+114)%31)+1;
+  return ano+'-'+sfPad2(mes)+'-'+sfPad2(dia);
+}
+function sfFeriadosBase(ano){
+  if(SF_FER_CACHE[ano]) return SF_FER_CACHE[ano];
+  var pas = sfPascoa(ano), L = [];
+  [['01-01','Confraternização Universal'],['04-21','Tiradentes'],['05-01','Dia do Trabalho'],['09-07','Independência do Brasil'],['10-12','Nossa Senhora Aparecida'],
+   ['11-02','Finados'],['11-15','Proclamação da República'],['11-20','Consciência Negra'],['12-25','Natal']].forEach(function(x){ L.push({d:ano+'-'+x[0], nome:x[1], tipo:'nacional'}); });
+  L.push({d:isoAddDias(pas,-2), nome:'Sexta-feira Santa', tipo:'nacional'});
+  L.push({d:isoAddDias(pas,-48), nome:'Carnaval (segunda)', tipo:'facultativo'});
+  L.push({d:isoAddDias(pas,-47), nome:'Carnaval (terça)', tipo:'facultativo'});
+  L.push({d:isoAddDias(pas,-46), nome:'Quarta-feira de Cinzas', tipo:'facultativo'});
+  L.push({d:isoAddDias(pas,60), nome:'Corpus Christi', tipo:'facultativo'});
+  L.sort(function(a,b){ return a.d<b.d?-1:a.d>b.d?1:0; });
+  SF_FER_CACHE[ano] = L; return L;
+}
+/* feriados de uma data já com os ajustes do usuário aplicados */
+function sfFeriadosDoDia(iso){
+  var mc = state.metaConfig || {}, ov = mc.feriados || {}, out = [];
+  sfFeriadosBase(+String(iso).slice(0,4)).forEach(function(f){
+    if(f.d!==iso) return;
+    var o = ov[f.d] || {};
+    out.push({chave:'b:'+f.d, d:f.d, nome:f.nome, tipo:f.tipo, ativo:(o.ativo===undefined ? f.tipo==='nacional' : !!o.ativo), funciona:!!o.funciona, cidades:[], extra:false});
+  });
+  (mc.feriadosExtra||[]).forEach(function(f, ix){
+    if(f.d!==iso) return;
+    out.push({chave:'x:'+ix, d:f.d, nome:f.nome||'Feriado', tipo:'extra', ativo:(f.ativo!==false), funciona:!!f.funciona, cidades:(f.cidades||[]), extra:true});
+  });
+  return out;
+}
+/* feriado que FECHA a cidade nessa data (null se não fecha). Exame lançado na Agenda mantém a cidade aberta. */
+function sfFeriadoFecha(iso, cidade){
+  var l = sfFeriadosDoDia(iso), i, f;
+  for(i=0;i<l.length;i++){
+    f = l[i];
+    if(!f.ativo || f.funciona) continue;
+    if(f.cidades.length && f.cidades.indexOf(cidade)<0) continue;
+    if(cidade && sfTemExame(iso, cidade)) continue;
+    return f;
+  }
+  return null;
+}
 function sfTemExame(iso, cidade){ try{ return examesDiaEstrito(iso).some(function(x){ return x.cidade===cidade; }); }catch(e){ return false; } }
 function sfCfgCidade(cidade, nAtivos){
   var c = ((state.metaConfig||{}).escalaCidade||{})[cidade] || {};
@@ -5506,6 +5561,7 @@ function sfFtRoster(ini, n){
 function sfCelula(c, cfg, ftc, rost, d, ignAuto){
   var a = sfAusenciaNoDia(c.id, d, ignAuto);
   if(a) return (a.tipo==='Folga'||a.tipo==='Folga compensatória') ? 'Fe' : 'A';
+  if(sfFeriadoFecha(d, c.cidade)) return ftc[d] ? 'FT' : 'X';          /* feriado ativo com a cidade fechada */
   if(!sfAbre(cfg.modo,d,c.cidade)) return ftc[d] ? 'FT' : 'X';
   var dw = sfDow(d);
   /* cidade que abre todos os dias (Recife): de segunda a sexta todos trabalham; no sábado/domingo SÓ quem está na lista da
@@ -5663,10 +5719,11 @@ function sfPropoeFT(cidade, pessoas, dias, hojeIso, alvo, rost, fix){
   }
   dias.forEach(function(d){
     var dw = sfDow(d); if(dw!==0 && dw!==6) return;
+    if(sfFeriadoFecha(d, cidade)) return;                 /* feriado com a cidade fechada: sem força-tarefa */
     if(feito[d] || !livre(d)) return;
     if(fix && fix[d]!==undefined){ fixa(d, dw); return; }
     var dom = isoAddDias(d,1);
-    if(dw===6 && dias.indexOf(dom)>-1 && livre(dom) && !(fix && fix[dom]!==undefined)){
+    if(dw===6 && dias.indexOf(dom)>-1 && livre(dom) && !sfFeriadoFecha(dom, cidade) && !(fix && fix[dom]!==undefined)){
       /* fim de semana inteiro: escolhe o domingo primeiro e o sábado entre quem não pegou o domingo (rodízio sábado/domingo) */
       escolhe(dom, 0, null);
       escolhe(d, 6, sug[dom]);
@@ -5674,7 +5731,7 @@ function sfPropoeFT(cidade, pessoas, dias, hojeIso, alvo, rost, fix){
   });
   return {sug:sug, avisos:avisos};
 }
-/* ---- passo semanal do 5x2: no máximo 5 dias trabalhados por semana (segunda a domingo) ---- */
+/* ---- passo semanal do 5x2: no máximo 5 dias trabalhados por semana (domingo a sábado) ---- */
 function sfCustoFolga(inf, ix, ctx){
   var v = ctx.carga[ix]*3 + ctx.exW[ix];
   if(ctx.abre[ix] && (ctx.nPes - ctx.carga[ix] - 1) < ctx.minCover) v += 100;
@@ -5687,7 +5744,7 @@ function sfCustoFolga(inf, ix, ctx){
 }
 function sfPassoSemanal(infos, ctx){
   var dias = ctx.dias, sem = {}, ordem = [];
-  dias.forEach(function(d,ix){ var sg = sfSegunda(d); if(!sem[sg]){ sem[sg] = []; ordem.push(sg); } sem[sg].push(ix); });
+  dias.forEach(function(d,ix){ var sg = sfInicioSemana(d); if(!sem[sg]){ sem[sg] = []; ordem.push(sg); } sem[sg].push(ix); });
   ordem.forEach(function(sg, wi){
     if(isoAddDias(sg,6) < ctx.regra) return;                       /* semana anterior à vigência */
     var idx = sem[sg].filter(function(ix){ return dias[ix] >= ctx.hojeIso; });   /* nunca coloca folga no passado */
@@ -5704,10 +5761,10 @@ function sfPassoSemanal(infos, ctx){
     }
   });
 }
-/* máximo de dias trabalhados em uma semana (segunda a domingo) dentro de uma lista de células */
+/* máximo de dias trabalhados em uma semana (domingo a sábado) dentro de uma lista de células */
 function sfMaxSemana(cells, dias, antesPrimeira, regra){
   var cont = {}, mx = 0;
-  dias.forEach(function(d,ix){ var sg = sfSegunda(d); if(cont[sg]===undefined) cont[sg] = (ix===0 ? (antesPrimeira||0) : 0); if(cells[ix]==='T'||cells[ix]==='FT') cont[sg]++; });
+  dias.forEach(function(d,ix){ var sg = sfInicioSemana(d); if(cont[sg]===undefined) cont[sg] = (ix===0 ? (antesPrimeira||0) : 0); if(cells[ix]==='T'||cells[ix]==='FT') cont[sg]++; });
   Object.keys(cont).forEach(function(k){ if(regra && isoAddDias(k,6) < regra) return; if(cont[k]>mx) mx = cont[k]; });
   return mx;
 }
@@ -5752,7 +5809,7 @@ function sfGerarPlano(ini, semanas, cidadeFiltro, man){
   Object.keys(porCidade).sort().forEach(function(cidade){
     var pessoas = porCidade[cidade].slice().sort(function(a,b){ return String(a.nome).localeCompare(String(b.nome)); });
     var cfg = sfCfgCidade(cidade, pessoas.length);
-    var abre = dias.map(function(d){ return sfAbre(cfg.modo, d, cidade); });
+    var abre = dias.map(function(d){ return sfAbre(cfg.modo, d, cidade) && !sfFeriadoFecha(d, cidade); });
     var exame = sfPesoExames(cidade, dias, hojeIso, exCache);   /* peso do dia: exame na Agenda = evitar; sem agenda usa o perfil das últimas semanas */
     var prop = {sug:{}, avisos:[]};
     if(cfg.modo==='todos' && cfg.fdsAuto){ var alvoFds = sfFdsAlvo(cidade, pessoas.length); if(alvoFds>0) prop = sfPropoeFT(cidade, pessoas, dias, hojeIso, alvoFds, rost, (man.ftFix||{})[cidade]); }
@@ -5835,7 +5892,7 @@ function sfGerarPlano(ini, semanas, cidadeFiltro, man){
     }
     infos.forEach(function(inf){
       inf.cidade = cidade; plano.pessoas.push(inf);
-      var antes0 = 0, q0; for(q0=sfSegunda(dias[0]); q0<dias[0]; q0=isoAddDias(q0,1)){ var c0 = sfCelula(inf.c, cfg, inf.ftc, rost, q0, hojeIso); if(c0==='T'||c0==='FT') antes0++; }
+      var antes0 = 0, q0; for(q0=sfInicioSemana(dias[0]); q0<dias[0]; q0=isoAddDias(q0,1)){ var c0 = sfCelula(inf.c, cfg, inf.ftc, rost, q0, hojeIso); if(c0==='T'||c0==='FT') antes0++; }
       inf.antes0 = antes0; inf.maxSem = sfMaxSemana(inf.cells, dias, antes0, regra);
       if(inf.semanaRuim) plano.avisos.push({t:'vermelho', m:inf.c.nome+': não foi possível manter 5 dias na semana de '+swDDMM(inf.semanaRuim[0])+' (dias só de força tarefa). Ajuste manualmente.'});
     });
@@ -5865,7 +5922,7 @@ function sfGerarPlano(ini, semanas, cidadeFiltro, man){
     if(pessoas.length===1) plano.avisos.push({t:'amarelo', m:cidade+': só há 1 colaborador ativo — qualquer folga deixa a cidade sem ninguém. Combine um substituto.'});
     if(semCobertura.length) plano.avisos.push({t:'vermelho', m:cidade+': abaixo da cobertura mínima ('+cfg.minCover+') em '+semCobertura.length+' dia(s): '+semCobertura.slice(0,6).map(function(x){return swDDMM(dias[x.i])+' ('+x.n+')';}).join(', ')+(semCobertura.length>6?'…':'')+'.'});
   });
-  if(sfDow(dias[dias.length-1])!==0) plano.avisos.push({t:'amarelo', m:'O período termina antes do domingo: a última semana pode ficar incompleta. Use períodos de semanas inteiras (segunda a domingo).'});
+  if(sfDow(dias[dias.length-1])!==6) plano.avisos.push({t:'amarelo', m:'O período termina antes do sábado: a última semana pode ficar incompleta. Use períodos de semanas inteiras (domingo a sábado).'});
   plano.pessoas.forEach(function(inf){
     if(inf.forcada) plano.avisos.push({t:'vermelho', m:inf.c.nome+': já estava com '+inf.s0+' dias seguidos — folga colocada no 1º dia do período.'});
     if(inf.semSaida) plano.avisos.push({t:'vermelho', m:inf.c.nome+': não foi possível encaixar folga (dias seguidos de força tarefa). Ajuste manualmente.'});
@@ -5882,9 +5939,9 @@ function sfDescobertura(plano, cidade){
   });
   return out;
 }
-/* ===== CONTROLE DE DESCANSO SEMANAL (5x2) — semana de segunda a domingo ===== */
+/* ===== CONTROLE DE DESCANSO SEMANAL (5x2) — semana de domingo a sábado ===== */
 function sfControleSemana(hojeIso){
-  var sg = sfSegunda(hojeIso), dias = [], i;
+  var sg = sfInicioSemana(hojeIso), dias = [], i;
   for(i=0;i<7;i++) dias.push(isoAddDias(sg,i));
   if(isoAddDias(sg,6) < sfIniRegra()) return [];
   var ft = sfFtMapa(sg, 7), rost = sfFtRoster(sg, 7);
@@ -5910,7 +5967,7 @@ function renderControleSemanaHtml(){
   var ruins = lista.filter(function(x){ return x.falta>0; });
   var h = '<div class="card" id="sf-ctrl-sem" style="margin-bottom:14px;border:1.5px solid '+(ruins.length?'var(--amber)':'var(--line)')+';">'+
     '<div class="section-title" style="margin-bottom:4px;">📅 Controle de descanso semanal — 5x2 (EC 141/2026)</div>'+
-    '<div style="font-size:12px;color:var(--ink-soft);margin-bottom:8px;">Semana de '+dataParaDisplay(lista[0].semana)+' a '+dataParaDisplay(isoAddDias(lista[0].semana,6))+' (segunda a domingo). Máximo de <b>5 dias trabalhados</b> por pessoa (2 folgas). '+
+    '<div style="font-size:12px;color:var(--ink-soft);margin-bottom:8px;">Semana de '+dataParaDisplay(lista[0].semana)+' a '+dataParaDisplay(isoAddDias(lista[0].semana,6))+' (domingo a sábado). Máximo de <b>5 dias trabalhados</b> por pessoa (2 folgas). '+
       'Conta os dias de funcionamento da cidade + força tarefa; folgas só previstas pela escala automática valem apenas para dias futuros.</div>'+
     '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;"><span class="pill '+(ruins.length?'amber':'green')+'">'+(ruins.length?'🟠 '+ruins.length+' sem a 2ª folga nesta semana':'🟢 Todos com 2 folgas na semana')+'</span><span class="pill gray">'+lista.length+' colaborador(es) no 5x2</span></div>';
   if(ruins.length){
@@ -5956,7 +6013,7 @@ function renderSugFolgasHtml(){
   var cidadesAtivas = {}; ativos.forEach(function(c){ cidadesAtivas[c.cidade] = (cidadesAtivas[c.cidade]||0)+1; });
   var cidades = Object.keys(cidadesAtivas).sort();
   var h = '<div class="section-title" style="margin-bottom:6px;">🗓️ Sugestão de escala de folgas</div>'+
-    '<div style="font-size:12.5px;color:var(--ink-soft);margin-bottom:12px;">Regime <b>5x2 (EC 141/2026)</b>: gera folgas para que <b>ninguém trabalhe mais de 5 dias por semana (segunda a domingo) nem mais de 6 dias seguidos</b>, respeitando férias/atestados/folgas já lançados, os dias em que cada cidade funciona, a força tarefa e (quando possível) evitando dias com exame na Agenda. Você revisa, ajusta clicando nas células e só então aplica.</div>';
+    '<div style="font-size:12.5px;color:var(--ink-soft);margin-bottom:12px;">Regime <b>5x2 (EC 141/2026)</b>: gera folgas para que <b>ninguém trabalhe mais de 5 dias por semana (domingo a sábado) nem mais de 6 dias seguidos</b>, respeitando férias/atestados/folgas já lançados, os dias em que cada cidade funciona, a força tarefa e (quando possível) evitando dias com exame na Agenda. Você revisa, ajusta clicando nas células e só então aplica.</div>';
   if(!cidades.length){
     return h + '<div style="background:#FFF3CD;border:1px solid #FFD700;border-radius:10px;padding:14px;font-size:13px;color:#856404;">Cadastre colaboradores ativos (com cidade-base) na sub-aba <b>👥 Colaboradores</b> para gerar a escala.</div>';
   }
@@ -5965,7 +6022,9 @@ function renderSugFolgasHtml(){
     '<b>1.</b> Abaixo está o <b>Controle de descanso semanal</b> (quem já está perto de 5 dias na semana).<br>'+
     '<b>2.</b> Em <b>“⚙️ 1) Como cada cidade funciona”</b> (clique para abrir) há colunas novas: <b>Regime de descanso</b>, <b>Fim de semana (pessoas/dia)</b> e a <b>Vigência do 5x2</b>; <b>Arcoverde</b> agora aceita “Seg–qui + sábado”.<br>'+
     '<b>3.</b> Ao clicar em <b>“✨ 2) Gerar sugestão”</b>, a tabela mostra a coluna <b>Sem.</b> (máx. de dias na semana), as células <b>FT</b> amarelas (força-tarefa sugerida para Recife) e o botão <b>Aplicar</b> também grava as listas da força-tarefa.<br>'+
-    '<b>4.</b> Na <b>Visão Geral</b> aparece um alerta 📅 quando alguém precisa folgar para fechar 2 folgas na semana.</div></div>';
+    '<b>4.</b> Na <b>Visão Geral</b> aparece um alerta 📅 quando alguém precisa folgar para fechar 2 folgas na semana.<br>'+
+    '<b>5.</b> A <b>semana da escala vai de domingo a sábado</b> (limite de 5 dias trabalhados e 2 folgas). A Agenda de exames continua organizada de segunda a domingo.<br>'+
+    '<b>6.</b> Novo bloco <b>“🎉 Feriados”</b> (editável): feriados nacionais já cadastrados; você liga/desliga cada um, escolhe se a cidade fecha ou funciona e inclui feriados estaduais/municipais.</div></div>';
   h += renderControle7Html() + renderControleSemanaHtml();
   /* 1. funcionamento das cidades */
   h += '<details id="sf-cfg" style="background:#f8f8f8;border:1px solid var(--line);border-radius:10px;margin-bottom:12px;"'+(cidades.some(function(c){return !sfCfgCidade(c,cidadesAtivas[c]).configurada;})?' open':'')+'>'+
@@ -5982,6 +6041,7 @@ function renderSugFolgasHtml(){
         '<td>'+(cfg.modo==='todos' ? '<input id="sf-fds-'+esc(c)+'" type="number" min="0" max="'+cidadesAtivas[c]+'" value="'+(cfg.fdsCover===null?'':cfg.fdsCover)+'" placeholder="auto ('+sfFdsAlvo(c,cidadesAtivas[c])+')" title="Pessoas por dia de sábado/domingo. Vazio = média das últimas listas lançadas" onchange="window.__sfCfg(\''+esc(c)+'\',\'fdsCover\',this.value)" style="width:78px;padding:4px;border:1px solid var(--line);border-radius:7px;font-size:12px;">' : '<span style="color:var(--ink-soft);">—</span>')+'</td></tr>';
     }).join('')+'</tbody></table></div>'+
     '<div style="font-size:11px;color:var(--ink-soft);margin-top:6px;">Cidades de "segunda a sexta" descansam sábado e domingo naturalmente (a não ser que estejam na força tarefa). Nas que funcionam todos os dias (ex.: Recife), de segunda a sexta todos trabalham e no sábado/domingo trabalha <b>só quem está na lista da força tarefa</b> (sem lista lançada = todos de folga). <b>Regime 5x2</b> é o padrão; <b>compensação mensal</b> só vale com acordo ou convenção coletiva.</div>'+renderDimensionamentoHtml(cidades, cidadesAtivas)+'</div></details>';
+  h += renderFeriadosEditorHtml(cidades, hojeIso);
   /* 2. período */
   h += '<div class="card" style="margin-bottom:12px;"><div style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;">'+
     '<label style="font-size:12px;font-weight:600;">Início<input id="sf-ini" type="date" value="'+esc(state.sfIni)+'" onchange="window.__sfPeriodo()" style="display:block;border:1px solid var(--line);border-radius:7px;padding:5px 8px;font-size:12.5px;margin-top:2px;"></label>'+
@@ -6012,15 +6072,16 @@ function renderSugFolgasHtml(){
     }).join('')+'</div>';
   }
   var legenda = '<div style="font-size:11px;color:var(--ink-soft);margin:4px 0 10px;">'+
-    '<span class="sf-c sf-T">T</span> trabalha · <span class="sf-c sf-F">F</span> folga sugerida (clique para tirar/colocar) · <span class="sf-c sf-Fe">F</span> folga já lançada · <span class="sf-c sf-A">A</span> férias/atestado/licença · <span class="sf-c sf-X">·</span> cidade fechada · <span class="sf-c sf-FT">FT</span> força tarefa · <span class="sf-c sf-FT sf-FTs">FT</span> força tarefa <b>sugerida</b> (rodízio, ainda não gravada) · <b>em Recife, clique em FT ou · no sábado/domingo para tirar/colocar alguém na força-tarefa</b> (só em dias sem lista lançada) · <span class="sf-c sf-T sf-man">T</span> <b>borda azul = alteração sua</b>: o resto da escala se recalcula sozinho em volta dela (clique de novo para voltar ao automático)</div>';
+    '<span class="sf-c sf-T">T</span> trabalha · <span class="sf-c sf-F">F</span> folga sugerida (clique para tirar/colocar) · <span class="sf-c sf-Fe">F</span> folga já lançada · <span class="sf-c sf-A">A</span> férias/atestado/licença · <span class="sf-c sf-X">·</span> cidade fechada (🎉 = feriado) · <span class="sf-c sf-FT">FT</span> força tarefa · <span class="sf-c sf-FT sf-FTs">FT</span> força tarefa <b>sugerida</b> (rodízio, ainda não gravada) · <b>em Recife, clique em FT ou · no sábado/domingo para tirar/colocar alguém na força-tarefa</b> (só em dias sem lista lançada) · <span class="sf-c sf-T sf-man">T</span> <b>borda azul = alteração sua</b>: o resto da escala se recalcula sozinho em volta dela (clique de novo para voltar ao automático)</div>';
   h += legenda;
+  h += renderFeriadosPlanoHtml(pl);
   var porCid = {}; pl.pessoas.forEach(function(p){ (porCid[p.cidade] = porCid[p.cidade]||[]).push(p); });
   Object.keys(porCid).sort().forEach(function(cid){
     var cfg = pl.cidades[cid].cfg, cob = sfDescobertura(pl, cid);
     h += '<div class="card" style="margin-bottom:12px;"><div class="section-title" style="font-size:13.5px;">'+esc(cid)+' <span style="font-weight:400;font-size:11.5px;color:var(--ink-soft);">· '+esc((SF_MODOS.filter(function(m){return m.id===cfg.modo;})[0]||{}).lb)+' · mínimo '+cfg.minCover+' em serviço'+(cfg.minPersonalizado?'':' (automático)')+'</span></div>'+
       '<div class="ind-wrap"><table class="sf-table"><thead><tr><th class="sf-nome">Colaborador</th><th title="Dias seguidos já trabalhados até o início (edite se souber)">Já vinha</th>'+
-      pl.dias.map(function(d,ix){ var dw = sfDow(d); return '<th class="'+((dw===0||dw===6)?'sf-fds':'')+(dw===1?' sf-semana':'')+'" title="'+esc(dataParaDisplay(d))+'">'+['D','S','T','Q','Q','S','S'][dw]+'<div>'+d.slice(8)+'</div></th>'; }).join('')+
-      '<th>Máx.</th><th title="Máximo de dias trabalhados em uma semana (segunda a domingo)">Sem.</th><th>Folgas</th></tr></thead><tbody>'+
+      pl.dias.map(function(d,ix){ var dw = sfDow(d); var fer = sfFeriadosDoDia(d).filter(function(f){ return f.ativo; })[0]; return '<th class="'+((dw===0||dw===6)?'sf-fds':'')+(dw===0?' sf-semana':'')+(fer?' sf-fer':'')+'" title="'+esc(dataParaDisplay(d))+(fer?' — 🎉 '+esc(fer.nome)+(fer.funciona?' (a cidade funciona)':' (cidade fechada)'):'')+'">'+['D','S','T','Q','Q','S','S'][dw]+'<div>'+d.slice(8)+'</div>'+(fer?'<div>🎉</div>':'')+'</th>'; }).join('')+
+      '<th>Máx.</th><th title="Máximo de dias trabalhados em uma semana (domingo a sábado)">Sem.</th><th>Folgas</th></tr></thead><tbody>'+
       porCid[cid].map(function(p){
         var mx = sfSeqMax(p.cells, p.s0), msem = sfMaxSemana(p.cells, pl.dias, p.antes0, pl.regra), r5 = pl.cidades[p.cidade].cfg.regime==='5x2';
         return '<tr><td class="sf-nome" title="'+esc(p.c.funcao||'')+'">'+esc(p.c.nome)+'</td>'+
@@ -6033,7 +6094,7 @@ function renderSugFolgasHtml(){
             var edit = ((c==='T'||c==='F') && dIx>=hojeIso) ? ' onclick="window.__sfToggle(\''+esc(p.c.id)+'\','+ix+')" style="cursor:pointer;"'
                      : ftEdit ? ' onclick="window.__sfFT(\''+esc(p.c.id)+'\','+ix+')" style="cursor:pointer;" title="'+(c==='FT'?'Clique para tirar da força-tarefa':'Clique para colocar na força-tarefa')+'"' : '';
             var manCel = (p.lock && p.lock[ix]) || (pl.man && pl.man.ftFix && pl.man.ftFix[p.cidade] && pl.man.ftFix[p.cidade][pl.dias[ix]]!==undefined && (c==='FT'||c==='X'));
-            return '<td class="sf-c sf-'+c+(manCel?' sf-man':'')+((c==='FT' && p.ftSug && p.ftSug[pl.dias[ix]])?' sf-FTs':'')+((dw===0||dw===6)?' sf-fds':'')+(dw===1?' sf-semana':'')+'" id="sf-cell-'+esc(p.c.id)+'-'+ix+'"'+edit+'>'+lb+'</td>';
+            return '<td class="sf-c sf-'+c+(manCel?' sf-man':'')+((c==='FT' && p.ftSug && p.ftSug[pl.dias[ix]])?' sf-FTs':'')+((dw===0||dw===6)?' sf-fds':'')+(dw===0?' sf-semana':'')+((c==='X' && sfFeriadoFecha(dIx, p.cidade))?' sf-ferc':'')+'" id="sf-cell-'+esc(p.c.id)+'-'+ix+'"'+edit+'>'+lb+'</td>';
           }).join('')+
           '<td class="sf-max'+(mx>6?' sf-bad':'')+'" id="sf-max-'+esc(p.c.id)+'">'+mx+'</td><td class="sf-max'+((r5&&msem>5)?' sf-bad':'')+'" id="sf-sem-'+esc(p.c.id)+'">'+msem+'</td><td>'+p.cells.filter(function(c){return c==='F';}).length+'</td></tr>';
       }).join('')+
@@ -6042,6 +6103,110 @@ function renderSugFolgasHtml(){
   });
   return h;
 }
+/* ---- feriados: editor (lista editável) e resumo do período ---- */
+var SF_DOW_ABR = ['dom','seg','ter','qua','qui','sex','sáb'];
+function sfFeriadosLista(deIso, ateIso){
+  var out = [], a0 = +deIso.slice(0,4), a1 = +ateIso.slice(0,4), ano, seen = {};
+  for(ano=a0; ano<=a1; ano++){ sfFeriadosBase(ano).forEach(function(f){ if(f.d>=deIso && f.d<=ateIso && !seen[f.d+f.nome]){ seen[f.d+f.nome]=1; out.push(sfFeriadosDoDia(f.d).filter(function(x){ return x.chave==='b:'+f.d; })[0]); } }); }
+  ((state.metaConfig||{}).feriadosExtra||[]).forEach(function(f, ix){ if(f.d>=deIso && f.d<=ateIso) out.push(sfFeriadosDoDia(f.d).filter(function(x){ return x.chave==='x:'+ix; })[0]); });
+  out.sort(function(a,b){ return a.d<b.d?-1:a.d>b.d?1:0; });
+  return out;
+}
+function renderFeriadosEditorHtml(cidades, hojeIso){
+  var de = hojeIso.slice(0,8)+'01', ate = isoAddDias(hojeIso, 420), lista = sfFeriadosLista(de, ate);
+  var nAt = lista.filter(function(f){ return f.ativo && !f.funciona; }).length;
+  var sel = 'padding:4px 6px;border:1px solid var(--line);border-radius:7px;font-size:12px;';
+  var h = '<details id="sf-fer" style="background:#fff7fa;border:1px solid #f3c6d4;border-radius:10px;margin-bottom:12px;">'+
+    '<summary style="cursor:pointer;padding:10px 14px;font-weight:700;font-size:13px;">🎉 Feriados <span style="font-weight:400;color:var(--ink-soft);">(editável · '+nAt+' fechando cidades nos próximos 14 meses)</span></summary><div style="padding:10px 14px;">'+
+    '<div style="font-size:12px;color:var(--ink-soft);margin-bottom:8px;">Feriado <b>considerado</b> com a cidade <b>fechada</b> vira dia de descanso na escala (célula “·” rosada) e entra na conta de dias úteis. '+
+    'Se houver <b>exame na Agenda</b> naquela data, a cidade continua aberta. Desmarque o que não vale para vocês, marque os pontos facultativos que a operação para, ou inclua feriados estaduais/municipais.</div>'+
+    '<div class="ind-wrap"><table class="ind-table"><thead><tr><th>Data</th><th>Feriado</th><th>Tipo</th><th>Considerar</th><th>No dia</th><th>Vale para</th><th></th></tr></thead><tbody>'+
+    lista.map(function(f){
+      var k = esc(f.chave), tp = f.tipo==='nacional'?'Nacional':f.tipo==='facultativo'?'Ponto facultativo':'Estadual/municipal';
+      return '<tr'+(f.ativo?'':' style="opacity:.55;"')+'><td>'+esc(dataParaDisplay(f.d))+' <span style="color:var(--ink-soft);">'+SF_DOW_ABR[sfDow(f.d)]+'</span></td><td>'+esc(f.nome)+'</td><td>'+tp+'</td>'+
+        '<td><input type="checkbox" id="sf-fer-at-'+k+'" '+(f.ativo?'checked ':'')+'onchange="window.__sfFerSet(\''+k+'\',\'ativo\',this.checked)"></td>'+
+        '<td><select id="sf-fer-fn-'+k+'" onchange="window.__sfFerSet(\''+k+'\',\'funciona\',this.value===\'1\')" style="'+sel+'"><option value="0"'+(f.funciona?'':' selected')+'>Cidade fecha</option><option value="1"'+(f.funciona?' selected':'')+'>Cidade funciona</option></select></td>'+
+        '<td>'+(f.cidades.length?esc(f.cidades.join(', ')):'Todas as cidades')+'</td>'+
+        '<td>'+(f.extra?'<button class="btn btn-ghost" onclick="window.__sfFerDel('+f.chave.slice(2)+')" title="Remover este feriado">🗑️</button>':'')+'</td></tr>';
+    }).join('')+'</tbody></table></div>'+
+    '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end;margin-top:10px;">'+
+      '<label style="font-size:12px;font-weight:600;">Novo feriado<input id="sf-fer-nd" type="date" style="display:block;'+sel+'margin-top:2px;"></label>'+
+      '<label style="font-size:12px;font-weight:600;">Nome<input id="sf-fer-nn" type="text" placeholder="Ex.: São João (PE)" style="display:block;'+sel+'margin-top:2px;width:200px;"></label>'+
+      '<label style="font-size:12px;font-weight:600;">Vale para<select id="sf-fer-nc" style="display:block;'+sel+'margin-top:2px;"><option value="">Todas as cidades</option>'+cidades.map(function(c){ return '<option value="'+esc(c)+'">'+esc(c)+'</option>'; }).join('')+'</select></label>'+
+      '<button class="btn btn-primary" id="sf-fer-add" onclick="window.__sfFerAdd()">➕ Incluir</button></div>'+
+    '<div style="font-size:11px;color:var(--ink-soft);margin-top:8px;">Esta lista só afeta a <b>sugestão de escala</b>. Quem for escalado em feriado (força-tarefa ou exame) pode ter direito a pagamento em dobro ou folga compensatória — confirme a regra com o RH/jurídico.</div>'+
+    '</div></details>';
+  return h;
+}
+/* resumo do período: feriados, quem trabalha neles e dias úteis por mês */
+function renderFeriadosPlanoHtml(pl){
+  var itens = [], cids = Object.keys(pl.cidades||{}).sort();
+  pl.dias.forEach(function(d, ix){
+    sfFeriadosDoDia(d).filter(function(f){ return f.ativo; }).forEach(function(f){
+      var fech = [], trab = [];
+      cids.forEach(function(c){ if(sfFeriadoFecha(d, c)) fech.push(c); });
+      pl.pessoas.forEach(function(p){ var c = p.cells[ix]; if((c==='T'||c==='FT') && (!f.cidades.length || f.cidades.indexOf(p.cidade)>-1)) trab.push(p.c.nome); });
+      itens.push({f:f, d:d, fech:fech, trab:trab});
+    });
+  });
+  var h = '<div class="card" id="sf-fer-plano" style="margin-bottom:12px;border:1px solid #f3c6d4;background:#fffafc;"><div class="section-title" style="font-size:13.5px;">🎉 Feriados no período</div>';
+  if(!itens.length) h += '<div style="font-size:12.5px;color:var(--ink-soft);">Nenhum feriado considerado entre '+esc(dataParaDisplay(pl.dias[0]))+' e '+esc(dataParaDisplay(pl.dias[pl.dias.length-1]))+'.</div>';
+  else h += '<div class="ind-wrap"><table class="ind-table"><thead><tr><th>Data</th><th>Feriado</th><th>Cidades fechadas</th><th>Trabalham no dia</th><th>Atenção</th></tr></thead><tbody>'+
+    itens.map(function(x){
+      var nt = x.trab.length, todas = x.fech.length===cids.length && cids.length>0;
+      return '<tr><td>'+esc(dataParaDisplay(x.d))+' <span style="color:var(--ink-soft);">'+SF_DOW_ABR[sfDow(x.d)]+'</span></td><td>'+esc(x.f.nome)+(x.f.funciona?' <span class="pill amber">cidade funciona</span>':'')+'</td>'+
+        '<td>'+(x.fech.length?(todas?'Todas':esc(x.fech.join(', '))):'—')+'</td><td>'+nt+'</td>'+
+        '<td style="font-size:11.5px;">'+(nt?'⚠️ '+nt+' pessoa(s) em serviço (exame/força-tarefa'+(x.f.funciona?'/cidade funciona':'')+'): confira pagamento em dobro ou folga compensatória.':'')+'</td></tr>';
+    }).join('')+'</tbody></table></div>';
+  /* dias úteis (seg–sex) por mês tocado pelo período, descontando feriados válidos para todas as cidades que caem em dia útil */
+  var meses = Object.keys(sfMesesEntre(pl.dias[0], pl.dias[pl.dias.length-1])).sort();
+  h += '<div style="font-size:12px;font-weight:700;margin:10px 0 4px;">Dias úteis do mês (segunda a sexta)</div><div class="ind-wrap"><table class="ind-table"><thead><tr><th>Mês</th><th>Dias úteis</th><th>Feriados em dia útil</th><th>Dias úteis líquidos</th></tr></thead><tbody>'+
+    meses.map(function(m){
+      var d = m+'-01', util = 0, fer = 0, nomes = [];
+      while(d.slice(0,7)===m){
+        var w = sfDow(d);
+        if(w>=1 && w<=5){ util++; var f = sfFeriadosDoDia(d).filter(function(x){ return x.ativo && !x.funciona && !x.cidades.length; })[0]; if(f){ fer++; nomes.push(d.slice(8)+'/'+d.slice(5,7)+' '+f.nome); } }
+        d = isoAddDias(d,1);
+      }
+      return '<tr><td>'+esc(nomeMes(m))+'</td><td>'+util+'</td><td>'+fer+(nomes.length?' <span style="color:var(--ink-soft);font-size:11px;">('+esc(nomes.join('; '))+')</span>':'')+'</td><td><b>'+(util-fer)+'</b></td></tr>';
+    }).join('')+'</tbody></table></div>'+
+    '<div style="font-size:11px;color:var(--ink-soft);margin-top:6px;">Feriado com a cidade fechada conta como dia de descanso na semana (domingo a sábado). Se o RH entender que ele não substitui folga, avise para ajustarmos.</div></div>';
+  return h;
+}
+function sfFerSalva(msg){
+  return storageSet('meta-config', JSON.stringify(state.metaConfig), true).then(function(ok){
+    if(ok===false) showToast('⚠️ Não foi possível gravar os feriados agora.'); else showToast(msg);
+    renderGestaoTab();
+  });
+}
+window.__sfFerSet = function(chave, campo, valor){
+  if(!state.metaConfig) state.metaConfig = {};
+  var m = String(chave).match(/^([bx]):(.+)$/); if(!m) return;
+  if(m[1]==='b'){
+    if(!state.metaConfig.feriados) state.metaConfig.feriados = {};
+    var o = state.metaConfig.feriados[m[2]] || (state.metaConfig.feriados[m[2]] = {});
+    o[campo] = !!valor;
+  } else {
+    var f = (state.metaConfig.feriadosExtra||[])[+m[2]]; if(!f) return;
+    f[campo] = !!valor;
+  }
+  return sfFerSalva('✅ Feriado atualizado. A sugestão se ajusta sozinha.');
+};
+window.__sfFerAdd = function(){
+  var d = (document.getElementById('sf-fer-nd')||{}).value, n = ((document.getElementById('sf-fer-nn')||{}).value||'').trim(), c = (document.getElementById('sf-fer-nc')||{}).value||'';
+  if(!/^\d{4}-\d\d-\d\d$/.test(d||'')){ showToast('Informe a data do feriado.'); return; }
+  if(!n){ showToast('Informe o nome do feriado.'); return; }
+  if(!state.metaConfig) state.metaConfig = {};
+  if(!state.metaConfig.feriadosExtra) state.metaConfig.feriadosExtra = [];
+  state.metaConfig.feriadosExtra.push({d:d, nome:n, cidades:(c?[c]:[]), ativo:true, funciona:false});
+  return sfFerSalva('✅ Feriado incluído.');
+};
+window.__sfFerDel = function(ix){
+  var l = (state.metaConfig||{}).feriadosExtra; if(!l || !l[ix]) return;
+  if(!confirm('Remover o feriado "'+l[ix].nome+'"?')) return;
+  l.splice(ix,1);
+  return sfFerSalva('🗑️ Feriado removido.');
+};
 window.__sfCfg = async function(cidade, campo, valor){
   if(!state.metaConfig) state.metaConfig = {};
   if(!state.metaConfig.escalaCidade) state.metaConfig.escalaCidade = {};
@@ -6175,9 +6340,9 @@ window.__sfAplicar = async function(){
 };
 window.__sfCSV = function(){
   var pl = state.sfPlano; if(!pl){ showToast('Gere a sugestão primeiro.'); return; }
-  var rows = [['Cidade','Colaborador','Função'].concat(pl.dias.map(function(d){ return dataParaDisplay(d)+' '+['dom','seg','ter','qua','qui','sex','sáb'][sfDow(d)]; })).concat(['Máx. dias seguidos','Máx. dias na semana','Folgas sugeridas'])];
+  var rows = [['Cidade','Colaborador','Função'].concat(pl.dias.map(function(d){ var fe = sfFeriadosDoDia(d).filter(function(f){ return f.ativo; })[0]; return dataParaDisplay(d)+' '+['dom','seg','ter','qua','qui','sex','sáb'][sfDow(d)]+(fe?' (feriado: '+fe.nome+')':''); })).concat(['Máx. dias seguidos','Máx. dias na semana','Folgas sugeridas'])];
   pl.pessoas.forEach(function(p){
-    rows.push([p.cidade, p.c.nome, p.c.funcao||''].concat(p.cells.map(function(c,ix){ return c==='T'?'Trabalha':c==='F'?'FOLGA (sugerida)':c==='Fe'?'Folga (lançada)':c==='A'?'Ausência':c==='X'?'Fechado':c==='FT'?((p.ftSug&&p.ftSug[pl.dias[ix]])?'Força tarefa (sugerida)':'Força tarefa'):c; })).concat([sfSeqMax(p.cells,p.s0), sfMaxSemana(p.cells, pl.dias, p.antes0, pl.regra), p.cells.filter(function(c){return c==='F';}).length]));
+    rows.push([p.cidade, p.c.nome, p.c.funcao||''].concat(p.cells.map(function(c,ix){ return c==='T'?'Trabalha':c==='F'?'FOLGA (sugerida)':c==='Fe'?'Folga (lançada)':c==='A'?'Ausência':c==='X'?(sfFeriadoFecha(pl.dias[ix], p.cidade)?'Feriado (fechado)':'Fechado'):c==='FT'?((p.ftSug&&p.ftSug[pl.dias[ix]])?'Força tarefa (sugerida)':'Força tarefa'):c; })).concat([sfSeqMax(p.cells,p.s0), sfMaxSemana(p.cells, pl.dias, p.antes0, pl.regra), p.cells.filter(function(c){return c==='F';}).length]));
   });
   downloadPlanilha(rows, 'escala-folgas-'+pl.ini+'.xlsx', {aba:'Escala de folgas'});
 };
